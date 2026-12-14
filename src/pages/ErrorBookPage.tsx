@@ -11,6 +11,7 @@ import { useLiveQuery } from 'dexie-react-hooks';
 import { db, normalizeWordKey } from '@/db/database';
 import { useAppStore } from '@/stores/useAppStore';
 import { speechManager } from '@/services/speechManager';
+import { markWordAsMastered } from '@/services/srsScheduler';
 import type { WordEntry } from '@/types';
 
 export const ErrorBookPage: React.FC = () => {
@@ -82,8 +83,8 @@ export const ErrorBookPage: React.FC = () => {
     });
   };
 
-  const handleGraduate = async (wordKey: string) => {
-    await db.mistakes.delete(wordKey);
+  const handleGraduate = async (word: string, bookId: string) => {
+    await markWordAsMastered(word, bookId);
   };
 
   const handleClearFiltered = async () => {
@@ -237,7 +238,7 @@ export const ErrorBookPage: React.FC = () => {
 
                     <button
                       type="button"
-                      onClick={() => void handleGraduate(m.wordKey)}
+                      onClick={() => void handleGraduate(m.word, m.bookId)}
                       className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 dark:border-emerald-800/70 bg-emerald-50/70 dark:bg-emerald-950/40 px-2.5 py-1 text-[11px] font-medium text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 shrink-0"
                     >
                       <CheckCircle2 className="h-3.5 w-3.5" />

@@ -3,6 +3,18 @@
 All notable changes to **TypeQwerty** are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.1.1] - 2026-12-14
+
+### Fixed
+- **词书卡片「已练进度」统计错误**：修复练习中曾拼写出错（`stage === 0`）的词条被排除在「已练」之外的问题，现在只要练过即准确计入「已练进度」，练习完所有词条将正确显示 `100%`。
+- **「掌握」数量未随默写/手动标记同步更新**：
+  - 修复在错题本点击 **「已掌握」** 仅删除错题记录、未同步更新 `progress` 掌握状态的问题；
+  - 修复在结算弹窗删除误拼词条后 `progress` 停留在错误阶段（`stage: 0`）的问题，现会同步按正确通过更新进度；
+  - 优化掌握度判定：在 **默写模式** 下无失误且未偷看完成拼写、或从错题本达标移出时，直接晋升为 `已掌握`（同时保留 4 天后的艾宾浩斯巩固复习）；普通跟打 3 次无失误即可达到 `已掌握`（`Stage 3+`）。
+
+### Added
+- **词书词表掌握度可视化**：在词书「词表」弹窗中直接展示每个词条的掌握状态徽章（未练 / 学习中 / 熟悉 / 已掌握），并支持一键「标为掌握」。
+
 ## [1.1.0] - 2026-12-14
 
 ### Added

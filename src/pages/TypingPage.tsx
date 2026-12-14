@@ -17,7 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import { useLiveQuery } from 'dexie-react-hooks';
-import { db, normalizeWordKey, recordDailyPractice } from '@/db/database';
+import { db, recordDailyPractice } from '@/db/database';
 import { useAppStore } from '@/stores/useAppStore';
 import {
   calculateAccuracy,
@@ -29,7 +29,7 @@ import {
 } from '@/services/typingEngine';
 import { soundManager } from '@/services/soundManager';
 import { speechManager } from '@/services/speechManager';
-import { recordWordOutcome } from '@/services/srsScheduler';
+import { recordWordOutcome, undoMistakeAndAdvanceProgress } from '@/services/srsScheduler';
 import { getPlatformShortcuts } from '@/utils/platform';
 import type { DictationHintLevel, WordEntry } from '@/types';
 import { WordDisplay } from '@/components/WordDisplay';
@@ -139,6 +139,7 @@ export const TypingPage: React.FC = () => {
   const toastTimerRef = useRef<number | null>(null);
   const eavesdropTimerRef = useRef<number | null>(null);
   const eavesdroppingRef = useRef(false);
+  const wordUsedPeekRef = useRef(false);
   const transitioningRef = useRef(false);
 
   const showToast = useCallback((msg: string) => {
@@ -215,6 +216,7 @@ export const TypingPage: React.FC = () => {
     setGraduatedCount(0);
     setSummary(null);
     setPeeking(false);
+    wordUsedPeekRef.current = false;
     transitioningRef.current = false;
   }, [sourceWords, dictationEnabled, dictationShuffle, sessionNonce]);
 
@@ -318,6 +320,8 @@ export const TypingPage: React.FC = () => {
           hadError,
           wrongInput,
           graduateStreak: mistakeGraduateStreak,
+          isDictation: dictationEnabled,
+          usedPeek: wordUsedPeekRef.current,
         });
         if (res.graduatedFromMistakes) {
           nextGraduated += 1;
@@ -350,6 +354,7 @@ export const TypingPage: React.FC = () => {
           setCurrentIdx(nextIndex);
           setTypingState(createInitialTypingState(sessionWords[nextIndex].word));
           setPeeking(false);
+          wordUsedPeekRef.current = false;
           transitioningRef.current = false;
         }, 110);
       }
@@ -358,6 +363,7 @@ export const TypingPage: React.FC = () => {
       graduatedCount,
       mistakeGraduateStreak,
       mistakeMap,
+      dictationEnabled,
       pronunciationEnabled,
       autoPronounceOnComplete,
       accent,
@@ -378,6 +384,7 @@ export const TypingPage: React.FC = () => {
       setCurrentIdx(nextIndex);
       setTypingState(createInitialTypingState(sessionWords[nextIndex].word));
       setPeeking(false);
+      wordUsedPeekRef.current = false;
     }
   }, [
     currentWord,
@@ -413,6 +420,7 @@ export const TypingPage: React.FC = () => {
       // Hold Alt alone in dictation mode to peek spelling
       if (e.key === 'Alt' && dictationEnabled) {
         setPeeking(true);
+        wordUsedPeekRef.current = true;
         return;
       }
 
@@ -871,10 +879,16 @@ export const TypingPage: React.FC = () => {
               {dictationEnabled && (
                 <button
                   type="button"
-                  onMouseDown={() => setPeeking(true)}
+                  onMouseDown={() => {
+                    setPeeking(true);
+                    wordUsedPeekRef.current = true;
+                  }}
                   onMouseUp={() => setPeeking(false)}
                   onMouseLeave={() => setPeeking(false)}
-                  onTouchStart={() => setPeeking(true)}
+                  onTouchStart={() => {
+                    setPeeking(true);
+                    wordUsedPeekRef.current = true;
+                  }}
                   onTouchEnd={() => setPeeking(false)}
                   className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs text-violet-600 dark:text-violet-300 hover:bg-violet-50 dark:hover:bg-violet-950/50 transition-colors"
                   title={shortcuts.peekTip}
@@ -1045,7 +1059,7 @@ export const TypingPage: React.FC = () => {
               delete next[word.id];
               return next;
             });
-            void db.mistakes.delete(normalizeWordKey(word.word));
+            void undoMistakeAndAdvanceProgress(word.word, word.bookId, summary.isDictation);
             showToast(`已将「${word.word}」移出本轮错词与错题本`);
           }}
           onNextChapter={() => {

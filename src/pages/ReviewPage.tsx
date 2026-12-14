@@ -12,6 +12,7 @@ import { db, normalizeWordKey } from '@/db/database';
 import { useAppStore } from '@/stores/useAppStore';
 import {
   formatRelativeReviewTime,
+  getEffectiveMasteryStatus,
   isDueForReview,
   STAGE_INTERVAL_DAYS,
 } from '@/services/srsScheduler';
@@ -56,8 +57,9 @@ export const ReviewPage: React.FC = () => {
       const entry = wordByKey.get(p.wordKey);
       if (!entry) continue;
       counts.totalTracked++;
-      if (p.status === 'mastered') counts.mastered++;
-      else if (p.status === 'familiar') counts.familiar++;
+      const effectiveStatus = getEffectiveMasteryStatus(p);
+      if (effectiveStatus === 'mastered') counts.mastered++;
+      else if (effectiveStatus === 'familiar') counts.familiar++;
       else counts.learning++;
 
       if (isDueForReview(p, now)) {
@@ -156,19 +158,19 @@ export const ReviewPage: React.FC = () => {
               </div>
             </div>
             <div className="rounded-xl bg-amber-50/70 dark:bg-amber-950/30 p-3.5">
-              <div className="text-xs text-amber-700 dark:text-amber-300">学习中 (Stage 1-2)</div>
+              <div className="text-xs text-amber-700 dark:text-amber-300">学习中 (Stage 0-1)</div>
               <div className="mt-1 font-mono text-2xl font-bold text-amber-700 dark:text-amber-300">
                 {statusCounts.learning}
               </div>
             </div>
             <div className="rounded-xl bg-indigo-50/70 dark:bg-indigo-950/30 p-3.5">
-              <div className="text-xs text-indigo-700 dark:text-indigo-300">熟悉 (Stage 3-4)</div>
+              <div className="text-xs text-indigo-700 dark:text-indigo-300">熟悉 (Stage 2)</div>
               <div className="mt-1 font-mono text-2xl font-bold text-indigo-700 dark:text-indigo-300">
                 {statusCounts.familiar}
               </div>
             </div>
             <div className="rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 p-3.5">
-              <div className="text-xs text-emerald-700 dark:text-emerald-300">已掌握 (Stage 5+)</div>
+              <div className="text-xs text-emerald-700 dark:text-emerald-300">已掌握 (Stage 3+)</div>
               <div className="mt-1 font-mono text-2xl font-bold text-emerald-700 dark:text-emerald-300">
                 {statusCounts.mastered}
               </div>

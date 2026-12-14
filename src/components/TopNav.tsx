@@ -87,7 +87,7 @@ export const TopNav: React.FC = () => {
                 TypeQwerty
               </span>
               <span className="rounded-full bg-indigo-50 dark:bg-indigo-950/80 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-600 dark:text-indigo-300 border border-indigo-200/60 dark:border-indigo-800/60">
-                v1.1.0
+                v1.1.1
               </span>
             </div>
             <p className="text-[11px] text-slate-400 dark:text-slate-500 leading-none mt-0.5">
