@@ -1,0 +1,1060 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  BookOpen,
+  ChevronLeft,
+  ChevronRight,
+  Ear,
+  Eye,
+  EyeOff,
+  FileText,
+  Layers,
+  PlusCircle,
+  RotateCcw,
+  Shuffle,
+  SkipForward,
+  Volume2,
+  VolumeX,
+  X,
+} from 'lucide-react';
+import { useLiveQuery } from 'dexie-react-hooks';
+import { db, normalizeWordKey, recordDailyPractice } from '@/db/database';
+import { useAppStore } from '@/stores/useAppStore';
+import {
+  calculateAccuracy,
+  calculateWpm,
+  createInitialTypingState,
+  evaluateKeystroke,
+  shuffleArray,
+  type TypingState,
+} from '@/services/typingEngine';
+import { soundManager } from '@/services/soundManager';
+import { speechManager } from '@/services/speechManager';
+import { recordWordOutcome } from '@/services/srsScheduler';
+import { getPlatformShortcuts } from '@/utils/platform';
+import type { DictationHintLevel, WordEntry } from '@/types';
+import { WordDisplay } from '@/components/WordDisplay';
+import { WordDetailsCard } from '@/components/WordDetailsCard';
+import {
+  SessionSummaryModal,
+  type SessionResultSummary,
+} from '@/components/SessionSummaryModal';
+
+function formatClock(ms: number): string {
+  const totalSec = Math.floor(ms / 1000);
+  const m = Math.floor(totalSec / 60);
+  const s = totalSec % 60;
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
+export const TypingPage: React.FC = () => {
+  const {
+    activeBookId,
+    activeChapterIndex,
+    setActiveBook,
+    setActiveChapter,
+    setActiveTab,
+    practiceQueue,
+    startCustomQueue,
+    clearCustomQueue,
+    soundPack,
+    soundVolume,
+    feedbackSoundEnabled,
+    pronunciationEnabled,
+    setPronunciationEnabled,
+    accent,
+    autoPronounceOnNew,
+    autoPronounceOnComplete,
+    speechRate,
+    errorBehavior,
+    dictationEnabled,
+    setDictationEnabled,
+    dictationHintLevel,
+    setDictationHintLevel,
+    dictationShuffle,
+    setDictationShuffle,
+    showTranslation,
+    setShowTranslation,
+    showSentences,
+    setShowSentences,
+    showPhonetic,
+    setShowPhonetic,
+    mistakeGraduateStreak,
+  } = useAppStore();
+
+  const books = useLiveQuery(() => db.books.orderBy('createdAt').toArray(), [], []);
+  const shortcuts = useMemo(() => getPlatformShortcuts(), []);
+
+  // Ensure activeBookId points to a valid book if available
+  const activeBook = useMemo(() => {
+    if (!books || books.length === 0) return null;
+    return books.find((b) => b.id === activeBookId) ?? books[0];
+  }, [books, activeBookId]);
+
+  useEffect(() => {
+    if (activeBook && activeBook.id !== activeBookId) {
+      setActiveBook(activeBook.id, 0);
+    }
+  }, [activeBook, activeBookId, setActiveBook]);
+
+  const totalChapters = useMemo(() => {
+    if (!activeBook) return 0;
+    return Math.max(1, Math.ceil(activeBook.wordCount / activeBook.chapterSize));
+  }, [activeBook]);
+
+  const safeChapterIdx = Math.min(activeChapterIndex, Math.max(0, totalChapters - 1));
+
+  const chapterWords = useLiveQuery(
+    async () => {
+      if (!activeBook) return [];
+      const list = await db.words
+        .where({ bookId: activeBook.id, chapterIndex: safeChapterIdx })
+        .toArray();
+      return list;
+    },
+    [activeBook?.id, safeChapterIdx],
+    [],
+  );
+
+  // Active word sequence for current session
+  const [sessionWords, setSessionWords] = useState<WordEntry[]>([]);
+  const [sessionNonce, setSessionNonce] = useState(0);
+  const [currentIdx, setCurrentIdx] = useState(0);
+  const [typingState, setTypingState] = useState<TypingState>(() => createInitialTypingState(''));
+  const [shakeKey, setShakeKey] = useState(0);
+  const [peeking, setPeeking] = useState(false);
+  const [eavesdropping, setEavesdropping] = useState(false);
+
+  // Live session stats
+  const [startedAt, setStartedAt] = useState<number | null>(null);
+  const [elapsedMs, setElapsedMs] = useState(0);
+  const [correctChars, setCorrectChars] = useState(0);
+  const [totalKeystrokes, setTotalKeystrokes] = useState(0);
+  const [errorKeystrokes, setErrorKeystrokes] = useState(0);
+  const [mistakeMap, setMistakeMap] = useState<Record<string, WordEntry>>({});
+  const [graduatedCount, setGraduatedCount] = useState(0);
+  const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [summary, setSummary] = useState<SessionResultSummary | null>(null);
+
+  const errorResetTimerRef = useRef<number | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+  const eavesdropTimerRef = useRef<number | null>(null);
+  const eavesdroppingRef = useRef(false);
+  const transitioningRef = useRef(false);
+
+  const showToast = useCallback((msg: string) => {
+    setToastMsg(msg);
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setToastMsg(null), 2200);
+  }, []);
+
+  const stopEavesdrop = useCallback((shouldStopAudio = true) => {
+    if (eavesdropTimerRef.current) {
+      window.clearTimeout(eavesdropTimerRef.current);
+      eavesdropTimerRef.current = null;
+    }
+    if (eavesdroppingRef.current) {
+      eavesdroppingRef.current = false;
+      setEavesdropping(false);
+      if (shouldStopAudio) {
+        speechManager.stop();
+      }
+    }
+  }, []);
+
+  const startEavesdrop = useCallback(
+    (wordText: string, immediate = false) => {
+      if (eavesdroppingRef.current || eavesdropTimerRef.current) return;
+      const trigger = () => {
+        eavesdropTimerRef.current = null;
+        eavesdroppingRef.current = true;
+        setEavesdropping(true);
+        void speechManager.speak(wordText, { accent, rate: speechRate });
+      };
+      if (immediate) {
+        trigger();
+      } else {
+        // Brief hold guard (120ms) so fast Cmd+C / Cmd+R / Cmd+Tab shortcuts don't trigger eavesdrop audio
+        eavesdropTimerRef.current = window.setTimeout(trigger, 120);
+      }
+    },
+    [accent, speechRate],
+  );
+
+  // Clear eavesdrop state if pronunciation is turned back on or component unmounts
+  useEffect(() => {
+    if (pronunciationEnabled) {
+      stopEavesdrop(false);
+    }
+  }, [pronunciationEnabled, stopEavesdrop]);
+
+  useEffect(() => {
+    return () => stopEavesdrop(true);
+  }, [stopEavesdrop]);
+
+  // Rebuild session words whenever source words, shuffle, dictation toggle, or explicit restart changes
+  const sourceWords = practiceQueue ? practiceQueue.words : chapterWords;
+
+  useEffect(() => {
+    if (!sourceWords || sourceWords.length === 0) {
+      setSessionWords([]);
+      setCurrentIdx(0);
+      setTypingState(createInitialTypingState(''));
+      return;
+    }
+    const list =
+      dictationEnabled && dictationShuffle ? shuffleArray(sourceWords) : [...sourceWords];
+    setSessionWords(list);
+    setCurrentIdx(0);
+    setTypingState(createInitialTypingState(list[0].word));
+    setStartedAt(null);
+    setElapsedMs(0);
+    setCorrectChars(0);
+    setTotalKeystrokes(0);
+    setErrorKeystrokes(0);
+    setMistakeMap({});
+    setGraduatedCount(0);
+    setSummary(null);
+    setPeeking(false);
+    transitioningRef.current = false;
+  }, [sourceWords, dictationEnabled, dictationShuffle, sessionNonce]);
+
+  const currentWord = sessionWords[currentIdx] ?? null;
+
+  // Live elapsed clock while session is active
+  useEffect(() => {
+    if (!startedAt || summary) return;
+    const id = window.setInterval(() => {
+      setElapsedMs(Date.now() - startedAt);
+    }, 500);
+    return () => window.clearInterval(id);
+  }, [startedAt, summary]);
+
+  // Auto-pronounce when switching to a new word
+  useEffect(() => {
+    if (!currentWord || summary || !pronunciationEnabled) return;
+    if (autoPronounceOnNew || (dictationEnabled && dictationHintLevel === 'audio-only')) {
+      const timer = window.setTimeout(() => {
+        void speechManager.speak(currentWord.word, { accent, rate: speechRate });
+      }, 90);
+      return () => window.clearTimeout(timer);
+    }
+  }, [
+    currentWord?.id,
+    currentIdx,
+    sessionNonce,
+    pronunciationEnabled,
+    autoPronounceOnNew,
+    dictationEnabled,
+    dictationHintLevel,
+    accent,
+    speechRate,
+    summary,
+  ]);
+
+  const finishSession = useCallback(
+    async (finalMistakes: Record<string, WordEntry>, finalGraduated: number, finalCorrectChars: number, finalTotalKeys: number) => {
+      const finalDuration = startedAt ? Math.max(1000, Date.now() - startedAt) : 1000;
+      const finalWpm = calculateWpm(finalCorrectChars, finalDuration);
+      const finalAccuracy = calculateAccuracy(finalCorrectChars, finalTotalKeys);
+
+      soundManager.playComplete(feedbackSoundEnabled, soundVolume);
+
+      const mistakeList = Object.values(finalMistakes);
+      await recordDailyPractice({
+        practicedDelta: sessionWords.length,
+        correctDelta: Math.max(0, sessionWords.length - mistakeList.length),
+        mistakeDelta: mistakeList.length,
+        durationMsDelta: finalDuration,
+        sessionWpm: finalWpm,
+      });
+
+      const title = practiceQueue
+        ? practiceQueue.title
+        : activeBook
+          ? `${activeBook.name} · Chapter ${safeChapterIdx + 1}`
+          : '练习完成';
+
+      setSummary({
+        title,
+        isDictation: dictationEnabled,
+        totalWords: sessionWords.length,
+        wpm: finalWpm,
+        accuracy: finalAccuracy,
+        durationMs: finalDuration,
+        mistakeWords: mistakeList,
+        graduatedCount: finalGraduated,
+        canEnterDictation: !dictationEnabled && sessionWords.length > 0,
+        hasNextChapter: !practiceQueue && safeChapterIdx + 1 < totalChapters,
+      });
+    },
+    [
+      startedAt,
+      feedbackSoundEnabled,
+      soundVolume,
+      sessionWords.length,
+      practiceQueue,
+      activeBook,
+      safeChapterIdx,
+      dictationEnabled,
+      totalChapters,
+    ],
+  );
+
+  const advanceToNextWord = useCallback(
+    async (
+      completedEntry: WordEntry,
+      hadError: boolean,
+      wrongInput: string | undefined,
+      nextCorrectChars: number,
+      nextTotalKeys: number,
+    ) => {
+      transitioningRef.current = true;
+
+      let nextGraduated = graduatedCount;
+      try {
+        const res = await recordWordOutcome({
+          word: completedEntry.word,
+          bookId: completedEntry.bookId,
+          hadError,
+          wrongInput,
+          graduateStreak: mistakeGraduateStreak,
+        });
+        if (res.graduatedFromMistakes) {
+          nextGraduated += 1;
+          setGraduatedCount(nextGraduated);
+          showToast(`「${completedEntry.word}」连续答对达标，已移出错题本！`);
+        }
+      } catch {
+        // Non-blocking storage error
+      }
+
+      const nextMistakes = hadError
+        ? { ...mistakeMap, [completedEntry.id]: completedEntry }
+        : mistakeMap;
+      if (hadError) {
+        setMistakeMap(nextMistakes);
+      }
+
+      if (pronunciationEnabled && autoPronounceOnComplete) {
+        void speechManager.speak(completedEntry.word, { accent, rate: speechRate });
+      }
+
+      const nextIndex = currentIdx + 1;
+      if (nextIndex >= sessionWords.length) {
+        window.setTimeout(() => {
+          void finishSession(nextMistakes, nextGraduated, nextCorrectChars, nextTotalKeys);
+          transitioningRef.current = false;
+        }, 160);
+      } else {
+        window.setTimeout(() => {
+          setCurrentIdx(nextIndex);
+          setTypingState(createInitialTypingState(sessionWords[nextIndex].word));
+          setPeeking(false);
+          transitioningRef.current = false;
+        }, 110);
+      }
+    },
+    [
+      graduatedCount,
+      mistakeGraduateStreak,
+      mistakeMap,
+      pronunciationEnabled,
+      autoPronounceOnComplete,
+      accent,
+      speechRate,
+      currentIdx,
+      sessionWords,
+      finishSession,
+      showToast,
+    ],
+  );
+
+  const skipCurrentWord = useCallback(() => {
+    if (!currentWord || summary || transitioningRef.current) return;
+    const nextIndex = currentIdx + 1;
+    if (nextIndex >= sessionWords.length) {
+      void finishSession(mistakeMap, graduatedCount, correctChars, totalKeystrokes);
+    } else {
+      setCurrentIdx(nextIndex);
+      setTypingState(createInitialTypingState(sessionWords[nextIndex].word));
+      setPeeking(false);
+    }
+  }, [
+    currentWord,
+    summary,
+    currentIdx,
+    sessionWords,
+    finishSession,
+    mistakeMap,
+    graduatedCount,
+    correctChars,
+    totalKeystrokes,
+  ]);
+
+  // Global keyboard handler with full phrase space & shortcut isolation
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (summary || !currentWord || transitioningRef.current) return;
+
+      // Ignore when user is typing in any input/select/textarea
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+
+      soundManager.unlock();
+
+      // Hold Alt alone in dictation mode to peek spelling
+      if (e.key === 'Alt' && dictationEnabled) {
+        setPeeking(true);
+        return;
+      }
+
+      // Hold Command (macOS: Meta) / Ctrl (Windows: Control) when pronunciation is OFF to eavesdrop ("偷听")
+      const isEavesdropModifier = shortcuts.isMac ? e.key === 'Meta' : e.key === 'Control';
+      if (isEavesdropModifier && !pronunciationEnabled) {
+        if (!e.repeat) {
+          startEavesdrop(currentWord.word, false);
+        }
+        return;
+      }
+
+      // If any other key is pressed while Command/Ctrl is held (e.g. Cmd+C, Cmd+R, Cmd+Enter), cancel pending eavesdrop
+      if (e.metaKey || e.ctrlKey) {
+        stopEavesdrop(true);
+      }
+
+      // Tab: replay pronunciation
+      if (e.key === 'Tab') {
+        e.preventDefault();
+        if (pronunciationEnabled) {
+          void speechManager.speak(currentWord.word, { accent, rate: speechRate });
+        } else {
+          showToast(`单词读音已关闭，按住 ${shortcuts.eavesdropKey} 可偷听读音`);
+        }
+        return;
+      }
+
+      // Option+V (macOS) / Alt+V (Windows): toggle translation visibility
+      // Note: On macOS, Option+V produces e.key === '√', so checking e.code === 'KeyV' ensures reliability.
+      if (e.altKey && (e.code === 'KeyV' || e.key === 'v' || e.key === 'V')) {
+        e.preventDefault();
+        setPeeking(false);
+        setShowTranslation(!showTranslation);
+        return;
+      }
+
+      // Ctrl/Cmd+Enter or ArrowRight: skip / next word
+      if (((e.ctrlKey || e.metaKey) && e.key === 'Enter') || e.key === 'ArrowRight') {
+        e.preventDefault();
+        skipCurrentWord();
+        return;
+      }
+
+      // Escape: reset current word input buffer
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setTypingState((prev) => ({ ...prev, typed: '', hasError: false }));
+        return;
+      }
+
+      // Ignore any other modifier shortcut (Cmd+C, Ctrl+R, etc.)
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+
+      // Prevent browser scrolling when pressing Space during phrase typing
+      if (e.key === ' ') {
+        e.preventDefault();
+      }
+
+      // Backspace in 'block' mode allows manual correction
+      if (e.key === 'Backspace') {
+        e.preventDefault();
+        setTypingState((prev) => ({
+          ...prev,
+          typed: prev.typed.slice(0, -1),
+          hasError: false,
+        }));
+        return;
+      }
+
+      // Only printable 1-char keys reach the typing engine
+      if (e.key.length !== 1) return;
+
+      const now = Date.now();
+      if (!startedAt) {
+        setStartedAt(now);
+      }
+
+      const result = evaluateKeystroke(typingState, e.key, errorBehavior);
+      if (result.outcome === 'ignored') return;
+
+      const nextTotalKeys = totalKeystrokes + 1;
+      setTotalKeystrokes(nextTotalKeys);
+
+      if (result.outcome === 'wrong') {
+        setErrorKeystrokes((c) => c + 1);
+        setTypingState(result.nextState);
+        setShakeKey((k) => k + 1);
+        soundManager.playError(feedbackSoundEnabled, soundVolume);
+
+        if (errorResetTimerRef.current) window.clearTimeout(errorResetTimerRef.current);
+        errorResetTimerRef.current = window.setTimeout(() => {
+          setTypingState((prev) => ({ ...prev, hasError: false }));
+        }, 320);
+        return;
+      }
+
+      // Correct keystroke or word complete
+      const nextCorrectChars = correctChars + 1;
+      setCorrectChars(nextCorrectChars);
+      setTypingState(result.nextState);
+      soundManager.playKey(soundPack, soundVolume);
+
+      if (result.outcome === 'complete') {
+        soundManager.playCorrect(feedbackSoundEnabled, soundVolume);
+        const lastWrong = result.nextState.wrongAttempts[result.nextState.wrongAttempts.length - 1];
+        void advanceToNextWord(
+          currentWord,
+          result.nextState.wordHadError,
+          lastWrong,
+          nextCorrectChars,
+          nextTotalKeys,
+        );
+      }
+    };
+
+    const handleKeyUp = (e: KeyboardEvent) => {
+      if (e.key === 'Alt') {
+        setPeeking(false);
+      }
+      if (e.key === 'Meta' || e.key === 'Control') {
+        stopEavesdrop(true);
+      }
+    };
+
+    const handleBlur = () => {
+      setPeeking(false);
+      stopEavesdrop(true);
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('keyup', handleKeyUp);
+    window.addEventListener('blur', handleBlur);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('keyup', handleKeyUp);
+      window.removeEventListener('blur', handleBlur);
+    };
+  }, [
+    summary,
+    currentWord,
+    dictationEnabled,
+    pronunciationEnabled,
+    shortcuts,
+    startEavesdrop,
+    stopEavesdrop,
+    accent,
+    speechRate,
+    showTranslation,
+    setShowTranslation,
+    skipCurrentWord,
+    showToast,
+    startedAt,
+    typingState,
+    errorBehavior,
+    totalKeystrokes,
+    correctChars,
+    soundPack,
+    soundVolume,
+    feedbackSoundEnabled,
+    advanceToNextWord,
+  ]);
+
+  const liveWpm = calculateWpm(correctChars, elapsedMs);
+  const liveAccuracy = calculateAccuracy(correctChars, totalKeystrokes);
+  const progressPct =
+    sessionWords.length > 0 ? Math.round(((currentIdx + (summary ? 1 : 0)) / sessionWords.length) * 100) : 0;
+
+  // Empty state if user deleted all wordbooks
+  if (!practiceQueue && (!books || books.length === 0)) {
+    return (
+      <div className="mx-auto flex min-h-[70vh] max-w-2xl flex-col items-center justify-center px-4 text-center">
+        <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400">
+          <BookOpen className="h-8 w-8" />
+        </div>
+        <h2 className="mt-5 text-xl font-bold text-slate-900 dark:text-white">
+          还没有自定义词书
+        </h2>
+        <p className="mt-2 text-sm text-slate-500 dark:text-slate-400 max-w-md">
+          导入你的个人英文单词或短语列表，内置离线词典将自动补全英美音标、中文释义与双语例句。
+        </p>
+        <button
+          type="button"
+          onClick={() => setActiveTab('books')}
+          className="mt-6 inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-indigo-500 shadow-sm shadow-indigo-500/25 transition-colors"
+        >
+          <PlusCircle className="h-4 w-4" />
+          前往添加词书
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <div className="mx-auto flex min-h-[calc(100vh-4rem)] max-w-5xl flex-col px-4 sm:px-6 py-5">
+      {/* Sub-toolbar */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200/80 dark:border-slate-800/80 bg-white/80 dark:bg-slate-900/70 px-3.5 py-2.5 shadow-sm">
+        {/* Left: Book & Chapter OR Active Custom Queue */}
+        {practiceQueue ? (
+          <div className="flex items-center gap-2.5">
+            <span className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-100 dark:bg-indigo-950/80 px-2.5 py-1 text-xs font-semibold text-indigo-700 dark:text-indigo-300">
+              {practiceQueue.mode === 'review' ? '今日复习专场' : '错题消灭专场'}
+            </span>
+            <span className="text-sm font-medium text-slate-800 dark:text-slate-100">
+              {practiceQueue.title}
+            </span>
+            <button
+              type="button"
+              onClick={clearCustomQueue}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 px-2 py-1 text-xs text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
+            >
+              <X className="h-3.5 w-3.5" />
+              返回词书
+            </button>
+          </div>
+        ) : (
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              aria-label="选择词书"
+              value={activeBook?.id ?? ''}
+              onChange={(e) => setActiveBook(e.target.value, 0)}
+              className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2.5 py-1.5 text-xs sm:text-sm font-medium text-slate-800 dark:text-slate-100 focus:border-indigo-500 focus:outline-none max-w-[180px] sm:max-w-[240px]"
+            >
+              {books?.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.name} ({b.wordCount})
+                </option>
+              ))}
+            </select>
+
+            <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800">
+              <button
+                type="button"
+                disabled={safeChapterIdx <= 0}
+                onClick={() => setActiveChapter(safeChapterIdx - 1)}
+                className="p-1.5 text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 disabled:opacity-30"
+                title="上一章"
+              >
+                <ChevronLeft className="h-4 w-4" />
+              </button>
+              <select
+                aria-label="选择章节"
+                value={safeChapterIdx}
+                onChange={(e) => setActiveChapter(Number(e.target.value))}
+                className="bg-transparent px-1 py-1 text-xs font-medium text-slate-700 dark:text-slate-200 focus:outline-none"
+              >
+                {Array.from({ length: totalChapters }, (_, i) => (
+                  <option key={i} value={i}>
+                    Chapter {i + 1} / {totalChapters}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                disabled={safeChapterIdx >= totalChapters - 1}
+                onClick={() => setActiveChapter(safeChapterIdx + 1)}
+                className="p-1.5 text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 disabled:opacity-30"
+                title="下一章"
+              >
+                <ChevronRight className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Right: Mode & Display Controls */}
+        <div className="flex flex-wrap items-center gap-1.5">
+          {/* Dictation toggle */}
+          <button
+            type="button"
+            onClick={() => setDictationEnabled(!dictationEnabled)}
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+              dictationEnabled
+                ? 'border-violet-500 bg-violet-50 text-violet-700 dark:border-violet-600 dark:bg-violet-950/60 dark:text-violet-300'
+                : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+            }`}
+          >
+            {dictationEnabled ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+            默写模式
+          </button>
+
+          {dictationEnabled && (
+            <>
+              <select
+                aria-label="默写提示级别"
+                value={dictationHintLevel}
+                onChange={(e) => setDictationHintLevel(e.target.value as DictationHintLevel)}
+                className="rounded-lg border border-violet-200 dark:border-violet-800 bg-violet-50/50 dark:bg-violet-950/40 px-2 py-1.5 text-xs font-medium text-violet-700 dark:text-violet-300 focus:outline-none"
+              >
+                <option value="hidden">全隐藏拼写</option>
+                <option value="first-letter">首字母提示</option>
+                <option value="audio-only">纯听写（隐藏释义）</option>
+              </select>
+
+              <button
+                type="button"
+                onClick={() => setDictationShuffle(!dictationShuffle)}
+                title="默写乱序出题"
+                className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1.5 text-xs font-medium transition-colors ${
+                  dictationShuffle
+                    ? 'border-violet-500 bg-violet-50 text-violet-700 dark:bg-violet-950/60 dark:text-violet-300'
+                    : 'border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800'
+                }`}
+              >
+                <Shuffle className="h-3.5 w-3.5" />
+                乱序
+              </button>
+            </>
+          )}
+
+          <div className="h-4 w-px bg-slate-200 dark:bg-slate-800 mx-0.5 hidden sm:block" />
+
+          <button
+            type="button"
+            onClick={() => {
+              const next = !pronunciationEnabled;
+              setPronunciationEnabled(next);
+              if (!next) {
+                speechManager.stop();
+              } else if (currentWord) {
+                void speechManager.speak(currentWord.word, { accent, rate: speechRate });
+              }
+            }}
+            title={pronunciationEnabled ? '关闭单词与短语读音' : '开启单词与短语读音'}
+            aria-pressed={pronunciationEnabled}
+            className={`inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-medium transition-colors ${
+              pronunciationEnabled
+                ? 'bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-100'
+                : 'text-slate-400 hover:text-slate-600 dark:hover:text-slate-300'
+            }`}
+          >
+            {pronunciationEnabled ? (
+              <Volume2 className="h-3.5 w-3.5 text-indigo-500" />
+            ) : (
+              <VolumeX className="h-3.5 w-3.5" />
+            )}
+            读音
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowTranslation(!showTranslation)}
+            title={`显示/隐藏中文释义 (${shortcuts.toggleTransKey})`}
+            className={`inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-medium transition-colors ${
+              showTranslation
+                ? 'bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-100'
+                : 'text-slate-400 hover:text-slate-600 dark:hover:text-slate-300'
+            }`}
+          >
+            释义
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowSentences(!showSentences)}
+            title="显示/隐藏双语例句"
+            className={`inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-medium transition-colors ${
+              showSentences
+                ? 'bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-100'
+                : 'text-slate-400 hover:text-slate-600 dark:hover:text-slate-300'
+            }`}
+          >
+            <FileText className="h-3.5 w-3.5" />
+            例句
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowPhonetic(!showPhonetic)}
+            title="显示/隐藏音标"
+            className={`inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-medium transition-colors ${
+              showPhonetic
+                ? 'bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-100'
+                : 'text-slate-400 hover:text-slate-600 dark:hover:text-slate-300'
+            }`}
+          >
+            音标
+          </button>
+        </div>
+      </div>
+
+      {/* Toast Notification */}
+      {toastMsg && (
+        <div className="fixed bottom-20 left-1/2 -translate-x-1/2 z-40 rounded-full bg-emerald-600 px-4 py-2 text-xs font-medium text-white shadow-lg animate-pop">
+          {toastMsg}
+        </div>
+      )}
+
+      {/* Main Typing Stage */}
+      <main
+        onClick={() => soundManager.unlock()}
+        className="flex flex-1 flex-col items-center justify-center py-8 sm:py-12"
+      >
+        {currentWord ? (
+          <div className="w-full flex flex-col items-center">
+            {/* Previous / Next Subtle Preview */}
+            <div className="mb-6 flex items-center gap-6 text-xs text-slate-400 dark:text-slate-600 font-mono">
+              <span className="truncate max-w-[140px]">
+                {currentIdx > 0 ? `← ${sessionWords[currentIdx - 1].word}` : ''}
+              </span>
+              <span className="rounded-full bg-slate-100 dark:bg-slate-800/80 px-3 py-0.5 text-[11px] font-sans font-medium text-slate-500 dark:text-slate-400">
+                {currentIdx + 1} / {sessionWords.length}
+              </span>
+              <span className="truncate max-w-[140px]">
+                {currentIdx + 1 < sessionWords.length && !dictationEnabled
+                  ? `${sessionWords[currentIdx + 1].word} →`
+                  : ''}
+              </span>
+            </div>
+
+            {/* Word / Phrase Display */}
+            <WordDisplay
+              target={currentWord.word}
+              typed={typingState.typed}
+              hasError={typingState.hasError}
+              shakeKey={shakeKey}
+              dictationEnabled={dictationEnabled}
+              dictationHintLevel={dictationHintLevel}
+              peeking={peeking}
+            />
+
+            {/* Quick Inline Action Pills */}
+            <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
+              {pronunciationEnabled ? (
+                <button
+                  type="button"
+                  onClick={() =>
+                    void speechManager.speak(currentWord.word, { accent, rate: speechRate })
+                  }
+                  className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs text-slate-500 hover:bg-slate-100 hover:text-indigo-600 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-indigo-300 transition-colors"
+                  title={`重读发音 (${shortcuts.pronounceKey})`}
+                >
+                  <Volume2 className="h-3.5 w-3.5" />
+                  朗读
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onMouseDown={() => startEavesdrop(currentWord.word, true)}
+                  onMouseUp={() => stopEavesdrop(true)}
+                  onMouseLeave={() => stopEavesdrop(true)}
+                  onTouchStart={() => startEavesdrop(currentWord.word, true)}
+                  onTouchEnd={() => stopEavesdrop(true)}
+                  className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors ${
+                    eavesdropping
+                      ? 'bg-indigo-100 text-indigo-700 dark:bg-indigo-950/80 dark:text-indigo-300 ring-1 ring-indigo-400/50'
+                      : 'text-indigo-600 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/50'
+                  }`}
+                  title={shortcuts.eavesdropTip}
+                >
+                  <Ear className="h-3.5 w-3.5" />
+                  {eavesdropping ? '偷听中...' : '按住偷听'}
+                </button>
+              )}
+
+              {dictationEnabled && (
+                <button
+                  type="button"
+                  onMouseDown={() => setPeeking(true)}
+                  onMouseUp={() => setPeeking(false)}
+                  onMouseLeave={() => setPeeking(false)}
+                  onTouchStart={() => setPeeking(true)}
+                  onTouchEnd={() => setPeeking(false)}
+                  className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs text-violet-600 dark:text-violet-300 hover:bg-violet-50 dark:hover:bg-violet-950/50 transition-colors"
+                  title={shortcuts.peekTip}
+                >
+                  <Eye className="h-3.5 w-3.5" />
+                  按住偷看
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setTypingState((prev) => ({ ...prev, typed: '', hasError: false }))}
+                className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs text-slate-500 hover:bg-slate-100 hover:text-slate-800 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200 transition-colors"
+                title={`重打当前词 (${shortcuts.resetKey})`}
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                重打
+              </button>
+
+              <button
+                type="button"
+                onClick={skipCurrentWord}
+                className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs text-slate-500 hover:bg-slate-100 hover:text-slate-800 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200 transition-colors"
+                title={`跳过当前词 (${shortcuts.skipComboTip})`}
+              >
+                <SkipForward className="h-3.5 w-3.5" />
+                跳过
+              </button>
+            </div>
+
+            {/* Phonetics, Badges, Meaning, Sentences */}
+            <WordDetailsCard
+              entry={currentWord}
+              accent={accent}
+              speechRate={speechRate}
+              pronunciationEnabled={pronunciationEnabled}
+              showPhonetic={showPhonetic}
+              showTranslation={showTranslation}
+              showSentences={showSentences}
+              dictationEnabled={dictationEnabled}
+              dictationHintLevel={dictationHintLevel}
+              peeking={peeking}
+            />
+          </div>
+        ) : (
+          <div className="text-center text-sm text-slate-400 dark:text-slate-500">
+            <Layers className="mx-auto h-10 w-10 mb-3 opacity-40" />
+            当前章节暂无词条，请在词书管理中导入或追加单词。
+          </div>
+        )}
+      </main>
+
+      {/* Bottom Live Stats & Shortcut Bar */}
+      <footer className="mt-auto space-y-3">
+        {/* Progress bar */}
+        <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-200/80 dark:bg-slate-800">
+          <div
+            className="h-full rounded-full bg-gradient-to-r from-indigo-500 to-violet-500 transition-all duration-300"
+            style={{ width: `${progressPct}%` }}
+          />
+        </div>
+
+        {/* Metrics & Shortcuts */}
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200/80 dark:border-slate-800/80 bg-white/80 dark:bg-slate-900/70 px-4 py-3 text-xs">
+          <div className="flex flex-wrap items-center gap-4 sm:gap-6">
+            <div>
+              <span className="text-slate-400 dark:text-slate-500 mr-1.5">速度</span>
+              <span className="font-mono text-sm font-bold text-indigo-600 dark:text-indigo-400">
+                {liveWpm}
+              </span>
+              <span className="ml-0.5 text-[10px] text-slate-400">WPM</span>
+            </div>
+            <div>
+              <span className="text-slate-400 dark:text-slate-500 mr-1.5">正确率</span>
+              <span className="font-mono text-sm font-bold text-emerald-600 dark:text-emerald-400">
+                {liveAccuracy}%
+              </span>
+            </div>
+            <div>
+              <span className="text-slate-400 dark:text-slate-500 mr-1.5">耗时</span>
+              <span className="font-mono text-sm font-semibold text-slate-700 dark:text-slate-200">
+                {formatClock(elapsedMs)}
+              </span>
+            </div>
+            <div>
+              <span className="text-slate-400 dark:text-slate-500 mr-1.5">失误</span>
+              <span
+                className={`font-mono text-sm font-semibold ${
+                  errorKeystrokes > 0
+                    ? 'text-rose-500 dark:text-rose-400'
+                    : 'text-slate-700 dark:text-slate-200'
+                }`}
+              >
+                {errorKeystrokes}
+              </span>
+            </div>
+          </div>
+
+          <div className="hidden md:flex items-center gap-3 text-[11px] text-slate-400 dark:text-slate-500">
+            {pronunciationEnabled ? (
+              <span className="flex items-center gap-1">
+                <kbd className="kbd-pill">{shortcuts.pronounceKey}</kbd> 发音
+              </span>
+            ) : (
+              <span
+                className={`flex items-center gap-1 transition-colors ${
+                  eavesdropping ? 'text-indigo-600 dark:text-indigo-400 font-medium' : ''
+                }`}
+              >
+                <kbd className="kbd-pill">{shortcuts.eavesdropKey}</kbd> 偷听
+              </span>
+            )}
+            <span className="flex items-center gap-1">
+              <kbd className="kbd-pill">{shortcuts.toggleTransKey}</kbd> 释义
+            </span>
+            <span className="flex items-center gap-1">
+              <kbd className="kbd-pill">{shortcuts.resetKey}</kbd> 重打
+            </span>
+            <span className="flex items-center gap-1">
+              <kbd className="kbd-pill">{shortcuts.skipKey}</kbd> 跳过
+            </span>
+            {dictationEnabled && (
+              <span className="flex items-center gap-1">
+                <kbd className="kbd-pill">{shortcuts.peekKey}</kbd> 偷看
+              </span>
+            )}
+          </div>
+        </div>
+      </footer>
+
+      {/* Completion Summary Modal */}
+      {summary && (
+        <SessionSummaryModal
+          summary={summary}
+          accent={accent}
+          onClose={() => setSummary(null)}
+          onRepeat={() => {
+            setSummary(null);
+            setSessionNonce((n) => n + 1);
+          }}
+          onEnterDictation={() => {
+            setSummary(null);
+            setDictationEnabled(true);
+            setSessionNonce((n) => n + 1);
+          }}
+          onPracticeMistakes={() => {
+            const list = summary.mistakeWords;
+            setSummary(null);
+            if (list.length > 0) {
+              startCustomQueue({
+                mode: 'mistakes',
+                title: `本轮错词强化 (${list.length} 词)`,
+                words: list,
+              });
+            }
+          }}
+          onRemoveMistake={(word) => {
+            setSummary((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    mistakeWords: prev.mistakeWords.filter((item) => item.id !== word.id),
+                  }
+                : null,
+            );
+            setMistakeMap((prev) => {
+              const next = { ...prev };
+              delete next[word.id];
+              return next;
+            });
+            void db.mistakes.delete(normalizeWordKey(word.word));
+            showToast(`已将「${word.word}」移出本轮错词与错题本`);
+          }}
+          onNextChapter={() => {
+            setSummary(null);
+            setDictationEnabled(false);
+            setActiveChapter(safeChapterIdx + 1);
+          }}
+        />
+      )}
+    </div>
+  );
+};

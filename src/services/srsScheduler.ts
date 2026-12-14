@@ -1,0 +1,143 @@
+import { db, normalizeWordKey } from '@/db/database';
+import type { MasteryStatus, MistakeRecord, WordProgress } from '@/types';
+
+/**
+ * Ebbinghaus / simplified SM-2 stage intervals (in days):
+ * Stage 0 -> 1d, 1 -> 2d, 2 -> 4d, 3 -> 7d, 4 -> 15d, 5+ -> 30d * easeFactor^(stage-5)
+ */
+export const STAGE_INTERVAL_DAYS = [1, 2, 4, 7, 15, 30] as const;
+
+const HOUR_MS = 60 * 60 * 1000;
+const DAY_MS = 24 * HOUR_MS;
+
+export function deriveMasteryStatus(stage: number): MasteryStatus {
+  if (stage <= 0) return 'new';
+  if (stage <= 2) return 'learning';
+  if (stage <= 4) return 'familiar';
+  return 'mastered';
+}
+
+export function computeNextSchedule(
+  prev: WordProgress | undefined,
+  params: {
+    wordKey: string;
+    bookId: string;
+    isCorrect: boolean;
+    now?: number;
+  },
+): WordProgress {
+  const now = params.now ?? Date.now();
+  const baseEase = prev?.easeFactor ?? 2.5;
+  const prevStage = prev?.stage ?? 0;
+  const prevCorrect = prev?.correctCount ?? 0;
+
+  if (params.isCorrect) {
+    const nextStage = prev ? prevStage + 1 : 1;
+    const nextEase = Math.min(3.0, Number((baseEase + 0.08).toFixed(2)));
+    let days: number;
+    if (nextStage - 1 < STAGE_INTERVAL_DAYS.length) {
+      days = STAGE_INTERVAL_DAYS[nextStage - 1];
+    } else {
+      const overflow = nextStage - STAGE_INTERVAL_DAYS.length;
+      days = Math.min(180, Math.round(30 * Math.pow(nextEase / 1.8, overflow)));
+    }
+    return {
+      wordKey: params.wordKey,
+      bookId: params.bookId,
+      stage: nextStage,
+      easeFactor: nextEase,
+      nextReviewDate: now + days * DAY_MS,
+      lastPracticedAt: now,
+      correctCount: prevCorrect + 1,
+      status: deriveMasteryStatus(nextStage),
+    };
+  }
+
+  // Error: regress stage (reset to 0) and schedule quick reinforcement in 4 hours
+  const regressedStage = prevStage > 2 ? 1 : 0;
+  const nextEase = Math.max(1.3, Number((baseEase - 0.2).toFixed(2)));
+  return {
+    wordKey: params.wordKey,
+    bookId: params.bookId,
+    stage: regressedStage,
+    easeFactor: nextEase,
+    nextReviewDate: now + 4 * HOUR_MS,
+    lastPracticedAt: now,
+    correctCount: prevCorrect,
+    status: 'learning',
+  };
+}
+
+/**
+ * Record the completion outcome of a single word/phrase in IndexedDB:
+ * - Updates spaced-repetition progress
+ * - Adds/updates mistake book on error, or increments streakCorrect & auto-graduates on clean pass
+ */
+export async function recordWordOutcome(params: {
+  word: string;
+  bookId: string;
+  hadError: boolean;
+  wrongInput?: string;
+  graduateStreak: number;
+}): Promise<{ graduatedFromMistakes: boolean; progress: WordProgress }> {
+  const wordKey = normalizeWordKey(params.word);
+  const now = Date.now();
+
+  const prevProgress = await db.progress.get(wordKey);
+  const nextProgress = computeNextSchedule(prevProgress, {
+    wordKey,
+    bookId: params.bookId,
+    isCorrect: !params.hadError,
+    now,
+  });
+
+  let graduatedFromMistakes = false;
+
+  await db.transaction('rw', db.progress, db.mistakes, async () => {
+    await db.progress.put(nextProgress);
+
+    const existingMistake = await db.mistakes.get(wordKey);
+    if (params.hadError) {
+      const wrongInputs = existingMistake?.wrongInputs ? [...existingMistake.wrongInputs] : [];
+      if (params.wrongInput && params.wrongInput.trim()) {
+        const cleanWrong = params.wrongInput.trim();
+        if (wrongInputs[wrongInputs.length - 1] !== cleanWrong) {
+          wrongInputs.push(cleanWrong);
+        }
+      }
+      const nextMistake: MistakeRecord = {
+        wordKey,
+        word: params.word,
+        bookId: params.bookId,
+        errorCount: (existingMistake?.errorCount ?? 0) + 1,
+        streakCorrect: 0,
+        lastErrorAt: now,
+        wrongInputs: wrongInputs.slice(-8),
+      };
+      await db.mistakes.put(nextMistake);
+    } else if (existingMistake) {
+      const nextStreak = existingMistake.streakCorrect + 1;
+      if (nextStreak >= params.graduateStreak) {
+        await db.mistakes.delete(wordKey);
+        graduatedFromMistakes = true;
+      } else {
+        await db.mistakes.update(wordKey, { streakCorrect: nextStreak });
+      }
+    }
+  });
+
+  return { graduatedFromMistakes, progress: nextProgress };
+}
+
+export function isDueForReview(progress: WordProgress, now = Date.now()): boolean {
+  return progress.nextReviewDate <= now;
+}
+
+export function formatRelativeReviewTime(nextReviewDate: number, now = Date.now()): string {
+  const diff = nextReviewDate - now;
+  if (diff <= 0) return '已到期';
+  const hours = Math.round(diff / HOUR_MS);
+  if (hours < 24) return `${Math.max(1, hours)} 小时后`;
+  const days = Math.round(diff / DAY_MS);
+  return `${days} 天后`;
+}

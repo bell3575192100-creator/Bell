@@ -1,0 +1,42 @@
+{
+  "name": "typeqwerty-word-trainer",
+  "private": true,
+  "version": "1.1.0",
+  "description": "打字记单词正式版 1.1.0 - 融合 Qwerty Learner 打字默写手感与 TypeWords 自定义词书导入的纯前端离线打字背词应用",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --configLoader native",
+    "build": "tsc -b && vite build --configLoader native",
+    "preview": "vite preview --configLoader native",
+    "test": "vitest run --configLoader native",
+    "test:watch": "vitest --configLoader native",
+    "build:dict": "python3 scripts/build_dict_shards.py",
+    "build:sounds": "python3 scripts/generate_sounds.py"
+  },
+  "dependencies": {
+    "dexie": "^4.0.10",
+    "dexie-react-hooks": "^1.1.7",
+    "howler": "^2.2.4",
+    "lucide-react": "^0.468.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "xlsx": "^0.18.5",
+    "zustand": "^5.0.2"
+  },
+  "devDependencies": {
+    "@testing-library/jest-dom": "^6.6.3",
+    "@testing-library/react": "^16.1.0",
+    "@types/howler": "^2.2.12",
+    "@types/node": "^26.6.12",
+    "@types/react": "^18.3.18",
+    "@types/react-dom": "^18.3.5",
+    "@vitejs/plugin-react": "^4.3.4",
+    "autoprefixer": "^10.4.20",
+    "jsdom": "^25.0.1",
+    "postcss": "^8.4.49",
+    "tailwindcss": "^3.4.17",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.6",
+    "vitest": "^3.2.7"
+  }
+}

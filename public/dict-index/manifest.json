@@ -1,0 +1,42 @@
+{
+  "version": "1.1.0",
+  "builtAt": "2026-12-13T15:58:06.396762+00:00",
+  "wordCount": 59049,
+  "phraseCount": 101925,
+  "lemmaCount": 39607,
+  "shards": [
+    "a",
+    "b",
+    "c",
+    "d",
+    "e",
+    "f",
+    "g",
+    "h",
+    "i",
+    "j",
+    "k",
+    "l",
+    "m",
+    "n",
+    "o",
+    "p",
+    "q",
+    "r",
+    "s",
+    "t",
+    "u",
+    "v",
+    "w",
+    "x",
+    "y",
+    "z",
+    "other"
+  ],
+  "sources": [
+    "ECDICT (MIT)",
+    "Akiyama-sama/english-phrases (MIT)",
+    "kajweb/dict (CET4/CET6/IELTS/TOEFL/GRE/TEM4/TEM8)",
+    "IdiomKB"
+  ]
+}
