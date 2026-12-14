@@ -15,8 +15,8 @@ TypeQwerty incorporates open-source libraries and dictionary datasets processed 
 
 ## Inspiration
 
-- **[Qwerty Learner](https://github.com/RealKai42/qwerty-learner)** — Inspiration for typing ergonomics, anti-error muscle memory, dictation flow, and keyboard audio feedback.
-- **[TypeWords](https://typewords.cc)** — Inspiration for custom wordbook creation and flexible user-driven import workflows.
+- **[Qwerty Learner](https://github.com/RealKai42/qwerty-learner)** (by [@RealKai42](https://github.com/RealKai42)) — Inspiration for typing ergonomics, anti-error muscle memory, dictation flow, and keyboard audio feedback.
+- **[TypeWords](https://github.com/zyronon/TypeWords)** (by [@zyronon](https://github.com/zyronon)) — Inspiration for custom wordbook creation and flexible user-driven import workflows.
 
 ## Key Open-Source Libraries
 

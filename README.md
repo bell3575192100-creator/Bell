@@ -123,8 +123,25 @@ npm run build:sounds
 
 ---
 
-## 开源协议与致谢
+## 致谢与灵感来源（Acknowledgements）
 
-- 代码遵循 [MIT License](./LICENSE)。
-- 词典与短语开源数据源及第三方致谢详见 [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)。
-- 欢迎通过 [CONTRIBUTING.md](./CONTRIBUTING.md) 参与贡献！
+本项目的交互理念与离线词典能力深受以下优秀开源项目的启发与帮助，在此向各位原作者及维护者致以诚挚感谢：
+
+### 产品与交互灵感
+- **[Qwerty Learner](https://github.com/RealKai42/qwerty-learner)**（by [@RealKai42](https://github.com/RealKai42)）：启发了本项目的核心打字交互体验、防错肌肉记忆机制、默写模式与机械键盘音效反馈。
+- **[TypeWords](https://github.com/zyronon/TypeWords)**（by [@zyronon](https://github.com/zyronon)）：启发了本项目的自定义词书导入流程与个人词库管理体验。
+
+### 开源词典与短语数据
+- **[ECDICT](https://github.com/skywind3000/ECDICT)**（by [@skywind3000](https://github.com/skywind3000)，MIT）：提供核心英汉词条、音标、牛津 3000 标记与词形变化映射。
+- **[english-phrases](https://github.com/Akiyama-sama/english-phrases)**（by [@Akiyama-sama](https://github.com/Akiyama-sama)，MIT）：提供 8,400+ 常用英文短语、中文释义及双语例句。
+- **[IdiomKB](https://github.com/lishuang-w/IdiomKB)**（by [@lishuang-w](https://github.com/lishuang-w)）：提供英语习语与谚语的中文解释数据。
+- **[kajweb/dict](https://github.com/kajweb/dict)**：提供补充英美双音标、双语例句及常见短语搭配。
+
+> 本项目为独立重写实现，所有第三方开源项目与数据的详细说明与协议见 [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)。
+
+---
+
+## 开源协议与参与贡献
+
+- 本项目源代码遵循 [MIT License](./LICENSE)。
+- 欢迎通过 Issue 反馈问题，或阅读 [CONTRIBUTING.md](./CONTRIBUTING.md) 提交 Pull Request 参与改进！
