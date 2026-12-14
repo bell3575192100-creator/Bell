@@ -12,6 +12,8 @@ export interface WordBook {
   name: string;
   description: string;
   chapterSize: number;
+  chapterCount?: number;
+  customChapters?: boolean;
   wordCount: number;
   createdAt: number;
   updatedAt: number;

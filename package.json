@@ -1,8 +1,8 @@
 {
   "name": "typeqwerty-word-trainer",
   "private": true,
-  "version": "1.1.1",
-  "description": "打字记单词正式版 1.1.1 - 融合 Qwerty Learner 打字默写手感与 TypeWords 自定义词书导入的纯前端离线打字背词应用",
+  "version": "1.1.2",
+  "description": "打字记单词正式版 1.1.2 - 融合 Qwerty Learner 打字默写手感与 TypeWords 自定义词书导入的纯前端离线打字背词应用",
   "type": "module",
   "scripts": {
     "dev": "vite --configLoader native",

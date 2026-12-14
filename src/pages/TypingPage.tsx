@@ -30,6 +30,7 @@ import {
 import { soundManager } from '@/services/soundManager';
 import { speechManager } from '@/services/speechManager';
 import { recordWordOutcome, undoMistakeAndAdvanceProgress } from '@/services/srsScheduler';
+import { countChaptersFromWords } from '@/services/chapterManager';
 import { getPlatformShortcuts } from '@/utils/platform';
 import type { DictationHintLevel, WordEntry } from '@/types';
 import { WordDisplay } from '@/components/WordDisplay';
@@ -96,24 +97,39 @@ export const TypingPage: React.FC = () => {
     }
   }, [activeBook, activeBookId, setActiveBook]);
 
+  const bookWords = useLiveQuery(
+    async () => {
+      if (!activeBook) return [];
+      return db.words.where('bookId').equals(activeBook.id).toArray();
+    },
+    [activeBook?.id],
+    [],
+  );
+
+  const chapterWordCounts = useMemo(() => {
+    const counts = new Map<number, number>();
+    for (const w of bookWords) {
+      counts.set(w.chapterIndex, (counts.get(w.chapterIndex) ?? 0) + 1);
+    }
+    return counts;
+  }, [bookWords]);
+
   const totalChapters = useMemo(() => {
     if (!activeBook) return 0;
-    return Math.max(1, Math.ceil(activeBook.wordCount / activeBook.chapterSize));
-  }, [activeBook]);
+    if (bookWords.length > 0) {
+      return countChaptersFromWords(bookWords);
+    }
+    return Math.max(
+      1,
+      activeBook.chapterCount ?? Math.ceil(activeBook.wordCount / activeBook.chapterSize),
+    );
+  }, [activeBook, bookWords]);
 
   const safeChapterIdx = Math.min(activeChapterIndex, Math.max(0, totalChapters - 1));
 
-  const chapterWords = useLiveQuery(
-    async () => {
-      if (!activeBook) return [];
-      const list = await db.words
-        .where({ bookId: activeBook.id, chapterIndex: safeChapterIdx })
-        .toArray();
-      return list;
-    },
-    [activeBook?.id, safeChapterIdx],
-    [],
-  );
+  const chapterWords = useMemo(() => {
+    return bookWords.filter((w) => w.chapterIndex === safeChapterIdx);
+  }, [bookWords, safeChapterIdx]);
 
   // Active word sequence for current session
   const [sessionWords, setSessionWords] = useState<WordEntry[]>([]);
@@ -667,11 +683,15 @@ export const TypingPage: React.FC = () => {
                 onChange={(e) => setActiveChapter(Number(e.target.value))}
                 className="bg-transparent px-1 py-1 text-xs font-medium text-slate-700 dark:text-slate-200 focus:outline-none"
               >
-                {Array.from({ length: totalChapters }, (_, i) => (
-                  <option key={i} value={i}>
-                    Chapter {i + 1} / {totalChapters}
-                  </option>
-                ))}
+                {Array.from({ length: totalChapters }, (_, i) => {
+                  const count = chapterWordCounts.get(i);
+                  return (
+                    <option key={i} value={i}>
+                      Chapter {i + 1} / {totalChapters}
+                      {count !== undefined ? ` (${count} 词)` : ''}
+                    </option>
+                  );
+                })}
               </select>
               <button
                 type="button"

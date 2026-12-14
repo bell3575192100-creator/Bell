@@ -3,6 +3,17 @@
 All notable changes to **TypeQwerty** are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.1.2] - 2026-12-14
+
+### Added
+- **词书手动切分章节**：在词书管理卡片新增 **「✂️ 分章」** 入口与可视化分章管理弹窗（`ManageChaptersModal`）：
+  - 支持在任意词条前一键 **「从此切分」** 开启新章节；
+  - 支持将单个词条自由移动到任意已有章节或新建章节；
+  - 支持章节 **「合并至上一章」**、**「合为 1 章」**，以及 **「按每章词数均分」** / **「按总章数均分」** 快捷模板与实时各章词数预览。
+- **全链路真实分章同步**：
+  - 练习页章节下拉框与上/下一章切换自动读取真实手动分章，并展示各章实际词数（如 `Chapter 1 / 2 (5 词)`）；
+  - 手动分章后，删除单条或追加词条时保留既有手动分章边界，不再强制重置分章。
+
 ## [1.1.1] - 2026-12-14
 
 ### Fixed
