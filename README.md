@@ -1,6 +1,6 @@
 # TypeQwerty · 打字记单词
 
-[![Version](https://img.shields.io/badge/version-1.2.0-6366f1.svg)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.2.1-6366f1.svg)](./CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-10b981.svg)](./LICENSE)
 [![React](https://img.shields.io/badge/React-18-61dafb.svg)](https://react.dev/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5-3178c6.svg)](https://www.typescriptlang.org/)

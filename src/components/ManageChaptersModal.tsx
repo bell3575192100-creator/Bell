@@ -6,22 +6,25 @@ import {
   Clock,
   GitMerge,
   Layers,
+  Lock,
   RotateCcw,
   Scissors,
+  Unlock,
   X,
 } from 'lucide-react';
 import { db, saveManualChapters } from '@/db/database';
 import {
-  compactChapterIndices,
+  compactChaptersWithLocks,
   groupWordsByChapter,
-  mergeChapterWithPrevious,
-  moveWordToChapter,
-  sortWordsByAddedTime,
-  splitByFixedSize,
-  splitChapterBeforeWord,
-  splitChaptersByAddedBatch,
-  splitChaptersByAddedDate,
-  splitIntoChapterCount,
+  mergeChapterWithPreviousWithLocks,
+  moveWordToChapterWithLocks,
+  normalizeLockedChapters,
+  sortByAddedTimeAndSplitSizeWithLocks,
+  splitByFixedSizeWithLocks,
+  splitChapterBeforeWordWithLocks,
+  splitChaptersByAddedBatchWithLocks,
+  splitChaptersByAddedDateWithLocks,
+  splitIntoChapterCountWithLocks,
   type TimeSortDirection,
 } from '@/services/chapterManager';
 import type { WordBook, WordEntry } from '@/types';
@@ -44,6 +47,8 @@ function formatShortAddedTime(ts: number): string {
 export const ManageChaptersModal: React.FC<Props> = ({ book, onClose, onSaved }) => {
   const [draftWords, setDraftWords] = useState<WordEntry[]>([]);
   const [initialWords, setInitialWords] = useState<WordEntry[]>([]);
+  const [lockedChapters, setLockedChapters] = useState<number[]>(book.lockedChapters ?? []);
+  const [initialLocked, setInitialLocked] = useState<number[]>(book.lockedChapters ?? []);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
 
@@ -65,100 +70,212 @@ export const ManageChaptersModal: React.FC<Props> = ({ book, onClose, onSaved })
       .toArray()
       .then((list) => {
         if (!active) return;
-        const compacted = compactChapterIndices(list);
-        setDraftWords(compacted);
-        setInitialWords(compacted);
+        const compacted = compactChaptersWithLocks(list, book.lockedChapters ?? []);
+        setDraftWords(compacted.words);
+        setInitialWords(compacted.words);
+        setLockedChapters(compacted.lockedChapters);
+        setInitialLocked(compacted.lockedChapters);
         setLoading(false);
       });
     return () => {
       active = false;
     };
-  }, [book.id]);
+  }, [book.id, book.lockedChapters]);
 
   const groups = useMemo(() => groupWordsByChapter(draftWords), [draftWords]);
   const totalChapters = groups.length;
+  const lockedSet = useMemo(() => new Set(lockedChapters), [lockedChapters]);
+
+  const unlockedWordCount = useMemo(
+    () => draftWords.filter((w) => !lockedSet.has(w.chapterIndex)).length,
+    [draftWords, lockedSet],
+  );
+
+  const lockedLabelsText = useMemo(
+    () => lockedChapters.map((idx) => `Ch.${idx + 1}`).join('、'),
+    [lockedChapters],
+  );
 
   const isDirty = useMemo(() => {
     if (orderChanged) return true;
+    if (lockedChapters.length !== initialLocked.length) return true;
+    if (lockedChapters.some((v, i) => v !== initialLocked[i])) return true;
     if (draftWords.length !== initialWords.length) return true;
     const initMap = new Map(initialWords.map((w) => [w.id, w.chapterIndex]));
     return draftWords.some((w) => initMap.get(w.id) !== w.chapterIndex);
-  }, [draftWords, initialWords, orderChanged]);
+  }, [draftWords, initialWords, lockedChapters, initialLocked, orderChanged]);
+
+  const toggleLockChapter = (chapterIndex: number) => {
+    setActionHint(null);
+    setLockedChapters((prev) => {
+      const next = prev.includes(chapterIndex)
+        ? prev.filter((c) => c !== chapterIndex)
+        : [...prev, chapterIndex];
+      return normalizeLockedChapters(next);
+    });
+  };
+
+  const lockAllPreviousChapters = () => {
+    if (totalChapters <= 1) return;
+    const prevAll = Array.from({ length: totalChapters - 1 }, (_, i) => i);
+    setLockedChapters(prevAll);
+    setActionHint(`已锁定前 ${totalChapters - 1} 章（Ch.1 ~ Ch.${totalChapters - 1}），仅 Ch.${totalChapters} 可切分调整`);
+  };
+
+  const lockAllChapters = () => {
+    const all = groups.map((g) => g.chapterIndex);
+    setLockedChapters(all);
+    setActionHint(`已锁定全部 ${all.length} 章，后续追加的新词条将自动放入新章节`);
+  };
+
+  const unlockAllChapters = () => {
+    setLockedChapters([]);
+    setActionHint('已解锁全部章节');
+  };
+
+  const ensureHasUnlocked = (): boolean => {
+    if (unlockedWordCount === 0) {
+      setActionHint('当前所有章节均已锁定，请先解锁需要切分的章节');
+      return false;
+    }
+    return true;
+  };
 
   const handleSplitBefore = (wordId: string) => {
     setUsedFixedSize(null);
     setActionHint(null);
-    setDraftWords((prev) => splitChapterBeforeWord(prev, wordId));
+    const res = splitChapterBeforeWordWithLocks(draftWords, wordId, lockedChapters);
+    setDraftWords(res.words);
+    setLockedChapters(res.lockedChapters);
   };
 
   const handleMergePrev = (chapterIndex: number) => {
     setUsedFixedSize(null);
     setActionHint(null);
-    setDraftWords((prev) => mergeChapterWithPrevious(prev, chapterIndex));
+    const res = mergeChapterWithPreviousWithLocks(draftWords, chapterIndex, lockedChapters);
+    setDraftWords(res.words);
+    setLockedChapters(res.lockedChapters);
   };
 
   const handleMoveWord = (wordId: string, targetChapter: number) => {
     setUsedFixedSize(null);
     setActionHint(null);
-    setDraftWords((prev) => moveWordToChapter(prev, wordId, targetChapter));
+    const res = moveWordToChapterWithLocks(draftWords, wordId, targetChapter, lockedChapters);
+    setDraftWords(res.words);
+    setLockedChapters(res.lockedChapters);
   };
 
   const handleApplyFixedSize = () => {
+    if (!ensureHasUnlocked()) return;
     const size = Math.max(1, Math.min(200, Math.round(sizeInput || 1)));
     setSizeInput(size);
-    setUsedFixedSize(size);
-    setActionHint(`已按每章 ${size} 词均分`);
-    setDraftWords((prev) => splitByFixedSize(prev, size));
+    setUsedFixedSize(lockedChapters.length === 0 ? size : null);
+    const res = splitByFixedSizeWithLocks(draftWords, size, lockedChapters);
+    setDraftWords(res.words);
+    setLockedChapters(res.lockedChapters);
+    setActionHint(
+      lockedChapters.length > 0
+        ? `已保持锁定章节不变，将未锁定的 ${unlockedWordCount} 词按每章 ${size} 词均分`
+        : `已按每章 ${size} 词均分`,
+    );
   };
 
   const handleApplyChapterCount = () => {
-    const count = Math.max(1, Math.min(draftWords.length || 1, Math.round(countInput || 1)));
+    if (!ensureHasUnlocked()) return;
+    const count = Math.max(1, Math.min(unlockedWordCount || 1, Math.round(countInput || 1)));
     setCountInput(count);
     setUsedFixedSize(null);
-    setActionHint(`已均匀拆分为 ${count} 章`);
-    setDraftWords((prev) => splitIntoChapterCount(prev, count));
+    const res = splitIntoChapterCountWithLocks(draftWords, count, lockedChapters);
+    setDraftWords(res.words);
+    setLockedChapters(res.lockedChapters);
+    setActionHint(
+      lockedChapters.length > 0
+        ? `已保持锁定章节不变，将未锁定的 ${unlockedWordCount} 词拆分为 ${count} 章`
+        : `已均匀拆分为 ${count} 章`,
+    );
+  };
+
+  const handleMergeUnlockedToOne = () => {
+    if (!ensureHasUnlocked()) return;
+    setUsedFixedSize(null);
+    const res = splitIntoChapterCountWithLocks(draftWords, 1, lockedChapters);
+    setDraftWords(res.words);
+    setLockedChapters(res.lockedChapters);
+    setActionHint(
+      lockedChapters.length > 0
+        ? `已保持锁定章节不变，将未锁定的 ${unlockedWordCount} 词合并为 1 章`
+        : '已合并为 1 章',
+    );
   };
 
   const handleSplitByAddedDate = () => {
+    if (!ensureHasUnlocked()) return;
     setUsedFixedSize(null);
     setOrderChanged(true);
-    const next = splitChaptersByAddedDate(draftWords, timeDir, book.createdAt);
-    setDraftWords(next);
-    const chCount = groupWordsByChapter(next).length;
+    const res = splitChaptersByAddedDateWithLocks(
+      draftWords,
+      timeDir,
+      book.createdAt,
+      lockedChapters,
+    );
+    setDraftWords(res.words);
+    setLockedChapters(res.lockedChapters);
+    const totalNow = groupWordsByChapter(res.words).length;
+    const unlockedChCount = totalNow - res.lockedChapters.length;
     setActionHint(
-      chCount <= 1
-        ? `已按添加时间（${timeDir === 'asc' ? '早→晚' : '晚→早'}）排序；当前词条都在同一天添加，故归为 1 章（后续不同天追加新词时将自动按天分章）`
-        : `已按添加日期（${timeDir === 'asc' ? '早→晚' : '晚→早'}）自动切分为 ${chCount} 章`,
+      unlockedChCount <= 1
+        ? `已保持锁定章节不变，未锁定词条按添加时间（${timeDir === 'asc' ? '早→晚' : '晚→早'}）排序；因均在同一天添加，归为 1 章`
+        : `已保持锁定章节不变，未锁定词条按添加日期（${timeDir === 'asc' ? '早→晚' : '晚→早'}）切分为 ${unlockedChCount} 章`,
     );
   };
 
   const handleSplitByAddedBatch = () => {
+    if (!ensureHasUnlocked()) return;
     setUsedFixedSize(null);
     setOrderChanged(true);
-    const next = splitChaptersByAddedBatch(draftWords, timeDir, book.createdAt, 5);
-    setDraftWords(next);
-    const chCount = groupWordsByChapter(next).length;
+    const res = splitChaptersByAddedBatchWithLocks(
+      draftWords,
+      timeDir,
+      book.createdAt,
+      5,
+      lockedChapters,
+    );
+    setDraftWords(res.words);
+    setLockedChapters(res.lockedChapters);
+    const totalNow = groupWordsByChapter(res.words).length;
+    const unlockedChCount = totalNow - res.lockedChapters.length;
     setActionHint(
-      chCount <= 1
-        ? `已按添加时间（${timeDir === 'asc' ? '早→晚' : '晚→早'}）排序；当前词条均在同一批次导入，故归为 1 章（后续使用「追加」导入新词后将按批次自动切分）`
-        : `已按导入批次（${timeDir === 'asc' ? '早→晚' : '晚→早'}）自动切分为 ${chCount} 章`,
+      unlockedChCount <= 1
+        ? `已保持锁定章节不变，未锁定词条按添加时间（${timeDir === 'asc' ? '早→晚' : '晚→早'}）排序；因属同一导入批次，归为 1 章`
+        : `已保持锁定章节不变，未锁定词条按导入批次（${timeDir === 'asc' ? '早→晚' : '晚→早'}）切分为 ${unlockedChCount} 章`,
     );
   };
 
   const handleSortByTimeAndSplitSize = () => {
+    if (!ensureHasUnlocked()) return;
     const size = Math.max(1, Math.min(200, Math.round(sizeInput || 20)));
     setSizeInput(size);
-    setUsedFixedSize(size);
+    setUsedFixedSize(lockedChapters.length === 0 ? size : null);
     setOrderChanged(true);
-    const sorted = sortWordsByAddedTime(draftWords, timeDir, book.createdAt);
-    setDraftWords(splitByFixedSize(sorted, size));
+    const res = sortByAddedTimeAndSplitSizeWithLocks(
+      draftWords,
+      size,
+      timeDir,
+      book.createdAt,
+      lockedChapters,
+    );
+    setDraftWords(res.words);
+    setLockedChapters(res.lockedChapters);
     setActionHint(
-      `已按添加时间（${timeDir === 'asc' ? '早→晚' : '晚→早'}）排序并按每章 ${size} 词切分`,
+      lockedChapters.length > 0
+        ? `已保持锁定章节不变，将未锁定的 ${unlockedWordCount} 词按添加时间（${timeDir === 'asc' ? '早→晚' : '晚→早'}）排序并按每章 ${size} 词切分`
+        : `已按添加时间（${timeDir === 'asc' ? '早→晚' : '晚→早'}）排序并按每章 ${size} 词切分`,
     );
   };
 
   const handleReset = () => {
     setDraftWords(initialWords);
+    setLockedChapters(initialLocked);
     setUsedFixedSize(null);
     setOrderChanged(false);
     setActionHint(null);
@@ -168,8 +285,9 @@ export const ManageChaptersModal: React.FC<Props> = ({ book, onClose, onSaved })
     setSaving(true);
     try {
       const res = await saveManualChapters(book.id, draftWords, {
-        customChapters: usedFixedSize === null,
+        customChapters: usedFixedSize === null || lockedChapters.length > 0,
         persistOrder: orderChanged,
+        lockedChapters,
         ...(usedFixedSize !== null ? { chapterSize: usedFixedSize } : {}),
       });
       onSaved?.(res.chapterCount);
@@ -195,7 +313,11 @@ export const ManageChaptersModal: React.FC<Props> = ({ book, onClose, onSaved })
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                 共 {draftWords.length} 词条 · 当前分为{' '}
                 <strong className="text-indigo-600 dark:text-indigo-400">{totalChapters}</strong> 章
-                （支持按添加时间切分，或点击任意词条旁的「从此切分」开启新章）
+                {lockedChapters.length > 0 && (
+                  <span className="ml-1.5 text-amber-600 dark:text-amber-400 font-medium">
+                    · 已锁定 {lockedChapters.length} 章
+                  </span>
+                )}
               </p>
             </div>
           </div>
@@ -211,6 +333,17 @@ export const ManageChaptersModal: React.FC<Props> = ({ book, onClose, onSaved })
 
         {/* Quick Split Toolbars */}
         <div className="border-b border-slate-100 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/40 px-5 py-3 space-y-2.5 text-xs">
+          {/* Lock Protection Banner */}
+          {lockedChapters.length > 0 && (
+            <div className="flex items-center gap-2 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200/80 dark:border-amber-800/60 px-3 py-2 text-[11px] text-amber-800 dark:text-amber-300">
+              <Lock className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+              <span>
+                已锁定 <strong>{lockedLabelsText}</strong>：下方均分、拆章与按时间切分会自动跳过锁定章节，仅作用于未锁定的{' '}
+                <strong>{unlockedWordCount}</strong> 个词条；追加新词时也会自动避开已锁定章节。
+              </span>
+            </div>
+          )}
+
           {/* Row A: Split by Size / Count */}
           <div className="flex flex-wrap items-center justify-between gap-2.5">
             <div className="flex flex-wrap items-center gap-3">
@@ -236,11 +369,13 @@ export const ManageChaptersModal: React.FC<Props> = ({ book, onClose, onSaved })
               <div className="h-4 w-px bg-slate-200 dark:bg-slate-800 hidden sm:block" />
 
               <div className="flex items-center gap-1.5">
-                <span className="text-slate-500 dark:text-slate-400">按总章数：</span>
+                <span className="text-slate-500 dark:text-slate-400">
+                  {lockedChapters.length > 0 ? '未锁词拆为：' : '按总章数：'}
+                </span>
                 <input
                   type="number"
                   min={1}
-                  max={Math.max(1, draftWords.length)}
+                  max={Math.max(1, unlockedWordCount || draftWords.length)}
                   value={countInput}
                   onChange={(e) => setCountInput(Number(e.target.value))}
                   className="w-16 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1 text-center font-mono text-xs text-slate-800 dark:text-slate-100 focus:border-indigo-500 focus:outline-none"
@@ -250,23 +385,24 @@ export const ManageChaptersModal: React.FC<Props> = ({ book, onClose, onSaved })
                   onClick={handleApplyChapterCount}
                   className="rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-2.5 py-1 font-medium text-slate-700 dark:text-slate-200 hover:border-indigo-400 hover:text-indigo-600 dark:hover:text-indigo-300 transition-colors"
                 >
-                  拆为 {Math.max(1, Math.min(draftWords.length || 1, Math.round(countInput || 1)))} 章
+                  拆为{' '}
+                  {Math.max(
+                    1,
+                    Math.min(unlockedWordCount || draftWords.length || 1, Math.round(countInput || 1)),
+                  )}{' '}
+                  章
                 </button>
               </div>
             </div>
 
             <div className="flex items-center gap-1.5">
-              {totalChapters > 1 && (
+              {totalChapters - lockedChapters.length > 1 && (
                 <button
                   type="button"
-                  onClick={() => {
-                    setUsedFixedSize(null);
-                    setActionHint('已合并为 1 章');
-                    setDraftWords((prev) => splitIntoChapterCount(prev, 1));
-                  }}
+                  onClick={handleMergeUnlockedToOne}
                   className="rounded-lg px-2 py-1 text-slate-500 hover:bg-slate-200/70 dark:hover:bg-slate-800 hover:text-slate-800 dark:hover:text-slate-200"
                 >
-                  合为 1 章
+                  {lockedChapters.length > 0 ? '未锁合为 1 章' : '合为 1 章'}
                 </button>
               )}
               {isDirty && (
@@ -321,7 +457,7 @@ export const ManageChaptersModal: React.FC<Props> = ({ book, onClose, onSaved })
                 type="button"
                 onClick={handleSplitByAddedDate}
                 className="inline-flex items-center gap-1 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-2.5 py-1 font-medium text-slate-700 dark:text-slate-200 hover:border-indigo-400 hover:text-indigo-600 dark:hover:text-indigo-300 transition-colors"
-                title="按添加时间排序，并将同一天添加的词条归为一章"
+                title="按添加时间排序，并将同一天添加的未锁定词条归为一章"
               >
                 <Calendar className="h-3.5 w-3.5 text-indigo-500" />
                 按天切分
@@ -341,7 +477,7 @@ export const ManageChaptersModal: React.FC<Props> = ({ book, onClose, onSaved })
                 type="button"
                 onClick={handleSortByTimeAndSplitSize}
                 className="inline-flex items-center gap-1 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-2.5 py-1 font-medium text-slate-700 dark:text-slate-200 hover:border-indigo-400 hover:text-indigo-600 dark:hover:text-indigo-300 transition-colors"
-                title={`按添加时间排序后，再按每章 ${sizeInput} 词均匀切分`}
+                title={`按添加时间排序后，再按每章 ${sizeInput} 词均匀切分未锁定词条`}
               >
                 <ArrowUpDown className="h-3.5 w-3.5 text-emerald-500" />
                 时间排序+均分
@@ -356,18 +492,63 @@ export const ManageChaptersModal: React.FC<Props> = ({ book, onClose, onSaved })
           )}
         </div>
 
-        {/* Live Chapter Overview Pills */}
+        {/* Live Chapter Overview Pills + Quick Lock Helpers */}
         {groups.length > 0 && (
-          <div className="flex flex-wrap items-center gap-1.5 border-b border-slate-100 dark:border-slate-800 px-5 py-2.5 text-[11px]">
-            <Layers className="h-3.5 w-3.5 text-slate-400 mr-0.5 shrink-0" />
-            {groups.map((g) => (
-              <span
-                key={g.chapterIndex}
-                className="rounded-full bg-indigo-50/80 dark:bg-indigo-950/60 border border-indigo-200/60 dark:border-indigo-800/60 px-2.5 py-0.5 font-medium text-indigo-700 dark:text-indigo-300"
-              >
-                Ch.{g.chapterIndex + 1} ({g.words.length}词)
-              </span>
-            ))}
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 px-5 py-2.5 text-[11px]">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Layers className="h-3.5 w-3.5 text-slate-400 mr-0.5 shrink-0" />
+              {groups.map((g) => {
+                const locked = lockedSet.has(g.chapterIndex);
+                return (
+                  <button
+                    key={g.chapterIndex}
+                    type="button"
+                    onClick={() => toggleLockChapter(g.chapterIndex)}
+                    title={locked ? '点击解锁本章' : '点击锁定本章，防止切分时受影响'}
+                    className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 font-medium transition-colors ${
+                      locked
+                        ? 'bg-amber-50 dark:bg-amber-950/60 border-amber-300/80 dark:border-amber-700 text-amber-700 dark:text-amber-300'
+                        : 'bg-indigo-50/80 dark:bg-indigo-950/60 border-indigo-200/60 dark:border-indigo-800/60 text-indigo-700 dark:text-indigo-300 hover:border-amber-300'
+                    }`}
+                  >
+                    {locked && <Lock className="h-2.5 w-2.5" />}
+                    Ch.{g.chapterIndex + 1} ({g.words.length}词)
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              {totalChapters > 1 && (
+                <button
+                  type="button"
+                  onClick={lockAllPreviousChapters}
+                  className="inline-flex items-center gap-1 rounded-lg border border-amber-200/80 dark:border-amber-800/60 bg-amber-50/60 dark:bg-amber-950/30 px-2 py-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-300 hover:bg-amber-100/80 dark:hover:bg-amber-900/50 transition-colors"
+                  title="锁定前面所有已完成章节，仅保留最后一章用于切分新词"
+                >
+                  <Lock className="h-3 w-3" />
+                  锁定前面章节
+                </button>
+              )}
+              {lockedChapters.length < totalChapters ? (
+                <button
+                  type="button"
+                  onClick={lockAllChapters}
+                  className="rounded-lg px-2 py-0.5 text-[11px] text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-700 dark:hover:text-slate-200"
+                >
+                  全锁
+                </button>
+              ) : null}
+              {lockedChapters.length > 0 && (
+                <button
+                  type="button"
+                  onClick={unlockAllChapters}
+                  className="rounded-lg px-2 py-0.5 text-[11px] text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-700 dark:hover:text-slate-200"
+                >
+                  全部解锁
+                </button>
+              )}
+            </div>
           </div>
         )}
 
@@ -378,100 +559,176 @@ export const ManageChaptersModal: React.FC<Props> = ({ book, onClose, onSaved })
           ) : groups.length === 0 ? (
             <div className="py-12 text-center text-xs text-slate-400">当前词书暂无词条</div>
           ) : (
-            groups.map((group) => (
-              <div
-                key={group.chapterIndex}
-                className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/40 overflow-hidden"
-              >
-                {/* Chapter Header */}
-                <div className="flex items-center justify-between border-b border-slate-200/70 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-2.5">
-                  <div className="flex items-center gap-2">
-                    <span className="text-xs font-bold text-slate-900 dark:text-white">
-                      Chapter {group.chapterIndex + 1}
-                    </span>
-                    <span className="rounded-md bg-indigo-50 dark:bg-indigo-950/70 px-2 py-0.5 text-[11px] font-semibold text-indigo-600 dark:text-indigo-300">
-                      {group.words.length} 词
-                    </span>
+            groups.map((group) => {
+              const isLocked = lockedSet.has(group.chapterIndex);
+              const prevLocked = group.chapterIndex > 0 && lockedSet.has(group.chapterIndex - 1);
+
+              return (
+                <div
+                  key={group.chapterIndex}
+                  className={`rounded-2xl border overflow-hidden transition-colors ${
+                    isLocked
+                      ? 'border-amber-300/80 dark:border-amber-800/70 bg-amber-50/20 dark:bg-amber-950/15'
+                      : 'border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/40'
+                  }`}
+                >
+                  {/* Chapter Header */}
+                  <div
+                    className={`flex items-center justify-between border-b px-4 py-2.5 ${
+                      isLocked
+                        ? 'border-amber-200/70 dark:border-amber-800/60 bg-amber-50/60 dark:bg-amber-950/40'
+                        : 'border-slate-200/70 dark:border-slate-800 bg-white dark:bg-slate-900'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs font-bold text-slate-900 dark:text-white">
+                        Chapter {group.chapterIndex + 1}
+                      </span>
+                      <span
+                        className={`rounded-md px-2 py-0.5 text-[11px] font-semibold ${
+                          isLocked
+                            ? 'bg-amber-100/80 dark:bg-amber-900/60 text-amber-700 dark:text-amber-300'
+                            : 'bg-indigo-50 dark:bg-indigo-950/70 text-indigo-600 dark:text-indigo-300'
+                        }`}
+                      >
+                        {group.words.length} 词
+                      </span>
+                      {isLocked && (
+                        <span className="text-[11px] text-amber-700/80 dark:text-amber-300/80">
+                          切分与追加时受保护
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-1.5">
+                      {group.chapterIndex > 0 && !isLocked && !prevLocked && (
+                        <button
+                          type="button"
+                          onClick={() => handleMergePrev(group.chapterIndex)}
+                          className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium text-slate-500 hover:bg-amber-50 hover:text-amber-700 dark:text-slate-400 dark:hover:bg-amber-950/50 dark:hover:text-amber-300 transition-colors"
+                          title="将本章全部词条合并回上一章"
+                        >
+                          <GitMerge className="h-3.5 w-3.5" />
+                          合并至上一章
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() => toggleLockChapter(group.chapterIndex)}
+                        className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                          isLocked
+                            ? 'border-amber-400/80 bg-amber-100/90 text-amber-800 hover:bg-amber-200/80 dark:border-amber-700 dark:bg-amber-900/70 dark:text-amber-200'
+                            : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:border-amber-300 hover:text-amber-700 dark:hover:text-amber-300'
+                        }`}
+                        title={
+                          isLocked
+                            ? '点击解锁本章，允许重新切分或调整词条'
+                            : '锁定本章词条，后续追加新词与切分章节时不会影响本章'
+                        }
+                      >
+                        {isLocked ? (
+                          <>
+                            <Lock className="h-3 w-3" />
+                            已锁定
+                          </>
+                        ) : (
+                          <>
+                            <Unlock className="h-3 w-3" />
+                            锁定本章
+                          </>
+                        )}
+                      </button>
+                    </div>
                   </div>
 
-                  {group.chapterIndex > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => handleMergePrev(group.chapterIndex)}
-                      className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium text-slate-500 hover:bg-amber-50 hover:text-amber-700 dark:text-slate-400 dark:hover:bg-amber-950/50 dark:hover:text-amber-300 transition-colors"
-                      title="将本章全部词条合并回上一章"
-                    >
-                      <GitMerge className="h-3.5 w-3.5" />
-                      合并至上一章
-                    </button>
-                  )}
-                </div>
+                  {/* Words inside chapter */}
+                  <div className="divide-y divide-slate-100 dark:divide-slate-800/80">
+                    {group.words.map((word, idxInChapter) => (
+                      <div
+                        key={word.id}
+                        className="group flex items-center justify-between gap-3 px-4 py-2 text-xs hover:bg-white/80 dark:hover:bg-slate-900/70 transition-colors"
+                      >
+                        <div className="min-w-0 flex-1 flex items-baseline gap-2.5">
+                          <span className="w-5 text-right font-mono text-[11px] text-slate-400 shrink-0">
+                            {idxInChapter + 1}.
+                          </span>
+                          <span className="font-mono font-semibold text-slate-800 dark:text-slate-100 shrink-0">
+                            {word.word}
+                          </span>
+                          <span className="text-slate-400 dark:text-slate-500 truncate">
+                            {word.trans[0] || ''}
+                          </span>
+                        </div>
 
-                {/* Words inside chapter */}
-                <div className="divide-y divide-slate-100 dark:divide-slate-800/80">
-                  {group.words.map((word, idxInChapter) => (
-                    <div
-                      key={word.id}
-                      className="group flex items-center justify-between gap-3 px-4 py-2 text-xs hover:bg-white dark:hover:bg-slate-900/70 transition-colors"
-                    >
-                      <div className="min-w-0 flex-1 flex items-baseline gap-2.5">
-                        <span className="w-5 text-right font-mono text-[11px] text-slate-400 shrink-0">
-                          {idxInChapter + 1}.
-                        </span>
-                        <span className="font-mono font-semibold text-slate-800 dark:text-slate-100 shrink-0">
-                          {word.word}
-                        </span>
-                        <span className="text-slate-400 dark:text-slate-500 truncate">
-                          {word.trans[0] || ''}
-                        </span>
-                      </div>
-
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <span
-                          className="hidden sm:inline font-mono text-[10px] text-slate-400/80"
-                          title="词条添加时间"
-                        >
-                          {formatShortAddedTime(word.createdAt ?? book.createdAt)}
-                        </span>
-
-                        {idxInChapter > 0 && (
-                          <button
-                            type="button"
-                            onClick={() => handleSplitBefore(word.id)}
-                            className="inline-flex items-center gap-1 rounded-lg border border-transparent bg-indigo-50/70 dark:bg-indigo-950/50 px-2 py-1 text-[11px] font-medium text-indigo-600 dark:text-indigo-300 hover:border-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 transition-colors"
-                            title={`从「${word.word}」起切分为新章节`}
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <span
+                            className="hidden sm:inline font-mono text-[10px] text-slate-400/80"
+                            title="词条添加时间"
                           >
-                            <Scissors className="h-3 w-3" />
-                            从此切分
-                          </button>
-                        )}
+                            {formatShortAddedTime(word.createdAt ?? book.createdAt)}
+                          </span>
 
-                        <select
-                          aria-label={`移动 ${word.word} 到章节`}
-                          value={group.chapterIndex}
-                          onChange={(e) => handleMoveWord(word.id, Number(e.target.value))}
-                          className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-1.5 py-1 text-[11px] text-slate-600 dark:text-slate-300 focus:border-indigo-500 focus:outline-none"
-                        >
-                          {groups.map((g) => (
-                            <option key={g.chapterIndex} value={g.chapterIndex}>
-                              Ch.{g.chapterIndex + 1}
-                            </option>
-                          ))}
-                          <option value={totalChapters}>+ 移至新章 (Ch.{totalChapters + 1})</option>
-                        </select>
+                          {isLocked ? (
+                            <span className="inline-flex items-center gap-1 rounded-lg bg-amber-50 dark:bg-amber-950/40 px-2 py-1 text-[10px] font-medium text-amber-600/90 dark:text-amber-400/90">
+                              <Lock className="h-2.5 w-2.5" />
+                              已锁定
+                            </span>
+                          ) : (
+                            <>
+                              {idxInChapter > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleSplitBefore(word.id)}
+                                  className="inline-flex items-center gap-1 rounded-lg border border-transparent bg-indigo-50/70 dark:bg-indigo-950/50 px-2 py-1 text-[11px] font-medium text-indigo-600 dark:text-indigo-300 hover:border-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 transition-colors"
+                                  title={`从「${word.word}」起切分为新章节`}
+                                >
+                                  <Scissors className="h-3 w-3" />
+                                  从此切分
+                                </button>
+                              )}
+
+                              <select
+                                aria-label={`移动 ${word.word} 到章节`}
+                                value={group.chapterIndex}
+                                onChange={(e) => handleMoveWord(word.id, Number(e.target.value))}
+                                className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-1.5 py-1 text-[11px] text-slate-600 dark:text-slate-300 focus:border-indigo-500 focus:outline-none"
+                              >
+                                {groups.map((g) => {
+                                  const targetLocked = lockedSet.has(g.chapterIndex);
+                                  return (
+                                    <option
+                                      key={g.chapterIndex}
+                                      value={g.chapterIndex}
+                                      disabled={targetLocked}
+                                    >
+                                      Ch.{g.chapterIndex + 1}
+                                      {targetLocked ? ' (已锁定)' : ''}
+                                    </option>
+                                  );
+                                })}
+                                <option value={totalChapters}>
+                                  + 移至新章 (Ch.{totalChapters + 1})
+                                </option>
+                              </select>
+                            </>
+                          )}
+                        </div>
                       </div>
-                    </div>
-                  ))}
+                    ))}
+                  </div>
                 </div>
-              </div>
-            ))
+              );
+            })
           )}
         </div>
 
         {/* Footer */}
         <div className="flex items-center justify-between border-t border-slate-100 dark:border-slate-800 bg-white dark:bg-slate-900 px-5 py-3.5">
           <span className="text-xs text-slate-400">
-            {isDirty ? '分章已调整，点击右侧保存生效' : '提示：可按添加时间切分，或自由合并、微调词条所属章节'}
+            {isDirty
+              ? '分章或锁定状态已调整，点击右侧保存生效'
+              : '提示：锁定已完成章节后，追加新词与切分章节均不会影响前面章节'}
           </span>
 
           <div className="flex items-center gap-2">

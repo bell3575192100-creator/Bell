@@ -11,6 +11,7 @@ import {
   Globe,
   Layers,
   Loader2,
+  Lock,
   Play,
   Plus,
   Scissors,
@@ -253,6 +254,15 @@ export const WordBooksPage: React.FC = () => {
                     <span className="rounded-md bg-slate-100 dark:bg-slate-800 px-2 py-0.5 text-slate-600 dark:text-slate-400">
                       {chapters} 章 ({book.customChapters ? '手动分章' : `${book.chapterSize}/章`})
                     </span>
+                    {book.lockedChapters && book.lockedChapters.length > 0 && (
+                      <span
+                        className="inline-flex items-center gap-1 rounded-md bg-amber-50 dark:bg-amber-950/50 px-2 py-0.5 text-amber-700 dark:text-amber-300"
+                        title={`已锁定 ${book.lockedChapters.length} 个章节，追加新词或切分时不受影响`}
+                      >
+                        <Lock className="h-3 w-3" />
+                        已锁 {book.lockedChapters.length} 章
+                      </span>
+                    )}
                     {st.phrases > 0 && (
                       <span className="rounded-md bg-amber-50 dark:bg-amber-950/50 px-2 py-0.5 text-amber-700 dark:text-amber-300">
                         含 {st.phrases} 短语

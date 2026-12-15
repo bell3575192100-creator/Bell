@@ -3,6 +3,17 @@
 All notable changes to **TypeQwerty** are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.2.1] - 2026-12-15
+
+### Added
+- **章节单词锁定保护**：在手动分章弹窗中新增逐章 **「锁定本章 / 🔒 已锁定」** 切换与 **「锁定前面章节 / 全锁 / 全部解锁」** 快捷操作：
+  - 锁定后的章节在进行「按词数均分」「按总章数拆分」「合为 1 章」或「按添加时间切分」时会自动跳过并原样保留，仅对未锁定的新词条进行切分重排；
+  - 向词书追加新词条时会自动避开已锁定的章节，将新词放入新的未锁定章节；
+  - 锁定状态持久化保存于 IndexedDB，并在词书卡片上直观展示 `🔒 已锁 N 章`。
+
+### Improved
+- **默认开启默写模式**：每次打开/刷新网页、切换到打字练习页、切换词书/章节或进入下一章时，均默认自动开启 **「默写模式」**（练习中仍可随时手动关闭为跟打模式）。
+
 ## [1.2.0] - 2026-12-15
 
 ### Added

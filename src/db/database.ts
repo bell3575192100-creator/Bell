@@ -1,8 +1,8 @@
 import Dexie, { type Table } from 'dexie';
 import {
-  compactChapterIndices,
+  compactChaptersWithLocks,
   countChaptersFromWords,
-  sortWordsByChapterAndOrder,
+  splitByFixedSizeWithLocks,
 } from '@/services/chapterManager';
 import type {
   DailyLog,
@@ -299,8 +299,13 @@ export async function appendEntriesToBook(
     ) + 1;
   const maxExistingChapter =
     existing.length > 0 ? Math.max(...existing.map((w) => w.chapterIndex)) : 0;
-  let customTargetChapter = maxExistingChapter;
-  let customChapterCount = existing.filter((w) => w.chapterIndex === maxExistingChapter).length;
+  const lockedSet = new Set(book.lockedChapters ?? []);
+  const lastChapterLocked = existing.length > 0 && lockedSet.has(maxExistingChapter);
+  let customTargetChapter = lastChapterLocked ? maxExistingChapter + 1 : maxExistingChapter;
+  let customChapterCount = lastChapterLocked
+    ? 0
+    : existing.filter((w) => w.chapterIndex === maxExistingChapter).length;
+  const preserveManualLayout = Boolean(book.customChapters || lockedSet.size > 0);
 
   for (const item of items) {
     const cleanWord = item.word.trim().replace(/\s+/g, ' ');
@@ -312,7 +317,7 @@ export async function appendEntriesToBook(
     existingKeys.add(key);
 
     let targetChapter: number;
-    if (book.customChapters) {
+    if (preserveManualLayout) {
       if (existing.length > 0 && customChapterCount >= book.chapterSize) {
         customTargetChapter++;
         customChapterCount = 0;
@@ -369,11 +374,10 @@ export async function reindexBookChapters(bookId: string, newChapterSize?: numbe
     : book.chapterSize;
 
   const rawWords = await db.words.where('bookId').equals(bookId).toArray();
-  const words = sortWordsByChapterAndOrder(rawWords);
-
-  const updated = words.map((w, idx) => ({
+  const lockedChapters = book.lockedChapters ?? [];
+  const res = splitByFixedSizeWithLocks(rawWords, chapterSize, lockedChapters);
+  const updated = res.words.map((w, idx) => ({
     ...w,
-    chapterIndex: Math.floor(idx / chapterSize),
     orderIndex: w.orderIndex ?? idx,
   }));
 
@@ -382,7 +386,8 @@ export async function reindexBookChapters(bookId: string, newChapterSize?: numbe
     await db.books.update(bookId, {
       chapterSize,
       chapterCount: countChaptersFromWords(updated),
-      customChapters: false,
+      customChapters: res.lockedChapters.length > 0,
+      lockedChapters: res.lockedChapters,
       wordCount: updated.length,
       updatedAt: Date.now(),
     });
@@ -392,17 +397,23 @@ export async function reindexBookChapters(bookId: string, newChapterSize?: numbe
 export async function saveManualChapters(
   bookId: string,
   words: WordEntry[],
-  options: { customChapters?: boolean; chapterSize?: number; persistOrder?: boolean } = {},
-): Promise<{ chapterCount: number }> {
+  options: {
+    customChapters?: boolean;
+    chapterSize?: number;
+    persistOrder?: boolean;
+    lockedChapters?: number[];
+  } = {},
+): Promise<{ chapterCount: number; lockedChapters: number[] }> {
   const prepared = options.persistOrder
     ? words.map((w, idx) => ({ ...w, orderIndex: idx }))
     : words;
-  const compacted = compactChapterIndices(prepared);
-  const chapterCount = countChaptersFromWords(compacted);
+  const compacted = compactChaptersWithLocks(prepared, options.lockedChapters ?? []);
+  const chapterCount = countChaptersFromWords(compacted.words);
   const patch: Partial<WordBook> = {
     chapterCount,
     customChapters: options.customChapters ?? true,
-    wordCount: compacted.length,
+    lockedChapters: compacted.lockedChapters,
+    wordCount: compacted.words.length,
     updatedAt: Date.now(),
   };
   if (options.chapterSize !== undefined) {
@@ -410,13 +421,13 @@ export async function saveManualChapters(
   }
 
   await db.transaction('rw', db.books, db.words, async () => {
-    if (compacted.length > 0) {
-      await db.words.bulkPut(compacted);
+    if (compacted.words.length > 0) {
+      await db.words.bulkPut(compacted.words);
     }
     await db.books.update(bookId, patch);
   });
 
-  return { chapterCount };
+  return { chapterCount, lockedChapters: compacted.lockedChapters };
 }
 
 export async function deleteSingleWord(wordId: string): Promise<void> {
@@ -424,9 +435,13 @@ export async function deleteSingleWord(wordId: string): Promise<void> {
   if (!entry) return;
   await db.words.delete(wordId);
   const book = await db.books.get(entry.bookId);
-  if (book?.customChapters) {
+  const hasLocks = Boolean(book?.lockedChapters && book.lockedChapters.length > 0);
+  if (book?.customChapters || hasLocks) {
     const remaining = await db.words.where('bookId').equals(entry.bookId).toArray();
-    await saveManualChapters(entry.bookId, remaining, { customChapters: true });
+    await saveManualChapters(entry.bookId, remaining, {
+      customChapters: true,
+      lockedChapters: book?.lockedChapters ?? [],
+    });
   } else {
     await reindexBookChapters(entry.bookId);
   }

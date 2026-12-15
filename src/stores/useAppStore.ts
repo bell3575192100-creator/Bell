@@ -25,7 +25,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   autoPronounceOnComplete: true,
   speechRate: 1.0,
   errorBehavior: 'reset',
-  dictationEnabled: false,
+  dictationEnabled: true,
   dictationHintLevel: 'hidden',
   firstLetterHint: false,
   dictationShuffle: false,
@@ -75,7 +75,11 @@ export const useAppStore = create<AppState>()(
       activeTab: 'typing',
       practiceQueue: null,
 
-      setActiveTab: (activeTab) => set({ activeTab }),
+      setActiveTab: (activeTab) =>
+        set((state) => ({
+          activeTab,
+          dictationEnabled: activeTab === 'typing' ? true : state.dictationEnabled,
+        })),
       setTheme: (theme) => set({ theme }),
       setSoundPack: (soundPack) => set({ soundPack }),
       setSoundVolume: (soundVolume) => set({ soundVolume: Math.max(0, Math.min(1, soundVolume)) }),
@@ -96,7 +100,12 @@ export const useAppStore = create<AppState>()(
       setMistakeGraduateStreak: (mistakeGraduateStreak) =>
         set({ mistakeGraduateStreak: Math.max(1, Math.min(5, Math.round(mistakeGraduateStreak))) }),
       setActiveBook: (activeBookId, chapterIndex = 0) =>
-        set({ activeBookId, activeChapterIndex: chapterIndex, practiceQueue: null }),
+        set({
+          activeBookId,
+          activeChapterIndex: chapterIndex,
+          practiceQueue: null,
+          dictationEnabled: true,
+        }),
       setActiveChapter: (activeChapterIndex) =>
         set({
           activeChapterIndex:
@@ -104,16 +113,16 @@ export const useAppStore = create<AppState>()(
               ? UNPRACTICED_CHAPTER_INDEX
               : Math.max(0, activeChapterIndex),
           practiceQueue: null,
+          dictationEnabled: true,
         }),
       startCustomQueue: (practiceQueue) =>
         set({
           practiceQueue,
           activeTab: 'typing',
-          ...(practiceQueue.forceDictation !== undefined
-            ? { dictationEnabled: practiceQueue.forceDictation }
-            : {}),
+          dictationEnabled:
+            practiceQueue.forceDictation !== undefined ? practiceQueue.forceDictation : true,
         }),
-      clearCustomQueue: () => set({ practiceQueue: null }),
+      clearCustomQueue: () => set({ practiceQueue: null, dictationEnabled: true }),
       applySettings: (partial) => set((state) => ({ ...state, ...partial })),
       getSettingsSnapshot: () => {
         const s = get();
@@ -154,7 +163,6 @@ export const useAppStore = create<AppState>()(
         autoPronounceOnComplete: state.autoPronounceOnComplete,
         speechRate: state.speechRate,
         errorBehavior: state.errorBehavior,
-        dictationEnabled: state.dictationEnabled,
         dictationHintLevel: state.dictationHintLevel,
         firstLetterHint: state.firstLetterHint,
         dictationShuffle: state.dictationShuffle,
@@ -165,6 +173,14 @@ export const useAppStore = create<AppState>()(
         activeBookId: state.activeBookId,
         activeChapterIndex: state.activeChapterIndex,
       }),
+      merge: (persistedState, currentState) => {
+        const persisted = (persistedState as Partial<AppSettings> | undefined) ?? {};
+        return {
+          ...currentState,
+          ...persisted,
+          dictationEnabled: true,
+        };
+      },
     },
   ),
 );

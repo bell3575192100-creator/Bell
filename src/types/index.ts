@@ -14,6 +14,7 @@ export interface WordBook {
   chapterSize: number;
   chapterCount?: number;
   customChapters?: boolean;
+  lockedChapters?: number[];
   wordCount: number;
   createdAt: number;
   updatedAt: number;

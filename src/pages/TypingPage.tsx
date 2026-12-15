@@ -1301,7 +1301,7 @@ export const TypingPage: React.FC = () => {
           }}
           onNextChapter={() => {
             setSummary(null);
-            setDictationEnabled(false);
+            setDictationEnabled(true);
             setActiveChapter(safeChapterIdx + 1);
           }}
         />

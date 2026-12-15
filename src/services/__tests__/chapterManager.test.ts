@@ -3,12 +3,18 @@ import {
   compactChapterIndices,
   countChaptersFromWords,
   mergeChapterWithPrevious,
+  mergeChapterWithPreviousWithLocks,
   moveWordToChapter,
+  moveWordToChapterWithLocks,
   sortWordsByChapterAndOrder,
   splitByFixedSize,
+  splitByFixedSizeWithLocks,
   splitChapterBeforeWord,
+  splitChapterBeforeWordWithLocks,
   splitChaptersByAddedBatch,
+  splitChaptersByAddedBatchWithLocks,
   splitChaptersByAddedDate,
+  splitChaptersByAddedDateWithLocks,
   splitIntoChapterCount,
 } from '@/services/chapterManager';
 import type { WordEntry } from '@/types';
@@ -157,5 +163,74 @@ describe('chapterManager', () => {
       ['d1_e2', 1],
       ['d2_a', 2],
     ]);
+  });
+
+  it('protects locked chapters during fixed-size split, time split, manual split, merge, and move', () => {
+    const day1 = new Date(2026, 11, 14, 10, 0, 0).getTime();
+    const day2 = new Date(2026, 11, 15, 10, 0, 0).getTime();
+    const day3 = new Date(2026, 11, 16, 10, 0, 0).getTime();
+
+    // Ch.0 (locked): w1, w2, w3 | Ch.1 (unlocked newly appended): w4, w5, w6, w7
+    const words = [
+      makeWord('w1', 0, 0, day1),
+      makeWord('w2', 0, 1, day1),
+      makeWord('w3', 0, 2, day1),
+      makeWord('w4', 1, 3, day2),
+      makeWord('w5', 1, 4, day2),
+      makeWord('w6', 1, 5, day3),
+      makeWord('w7', 1, 6, day3),
+    ];
+
+    // 1. Fixed-size split (2/ch) only splits unlocked words; Ch.0 stays intact with 3 words!
+    const fixedRes = splitByFixedSizeWithLocks(words, 2, [0]);
+    expect(fixedRes.lockedChapters).toEqual([0]);
+    expect(fixedRes.words.map((w) => [w.id, w.chapterIndex])).toEqual([
+      ['w1', 0],
+      ['w2', 0],
+      ['w3', 0],
+      ['w4', 1],
+      ['w5', 1],
+      ['w6', 2],
+      ['w7', 2],
+    ]);
+
+    // 2. Split by added date (desc) keeps locked Ch.0 intact and splits unlocked into day3 -> Ch.1, day2 -> Ch.2
+    const dateRes = splitChaptersByAddedDateWithLocks(words, 'desc', 0, [0]);
+    expect(dateRes.lockedChapters).toEqual([0]);
+    expect(dateRes.words.map((w) => [w.id, w.chapterIndex])).toEqual([
+      ['w1', 0],
+      ['w2', 0],
+      ['w3', 0],
+      ['w6', 1],
+      ['w7', 1],
+      ['w4', 2],
+      ['w5', 2],
+    ]);
+
+    // 3. Split by added batch keeps locked Ch.0 intact
+    const batchRes = splitChaptersByAddedBatchWithLocks(words, 'asc', 0, 5, [0]);
+    expect(batchRes.lockedChapters).toEqual([0]);
+    expect(batchRes.words.map((w) => [w.id, w.chapterIndex])).toEqual([
+      ['w1', 0],
+      ['w2', 0],
+      ['w3', 0],
+      ['w4', 1],
+      ['w5', 1],
+      ['w6', 2],
+      ['w7', 2],
+    ]);
+
+    // 4. Cannot manually split inside locked Ch.0, merge Ch.1 into locked Ch.0, or move into/out of locked Ch.0
+    const blockedSplit = splitChapterBeforeWordWithLocks(words, 'w2', [0]);
+    expect(blockedSplit.words.map((w) => w.chapterIndex)).toEqual([0, 0, 0, 1, 1, 1, 1]);
+
+    const blockedMerge = mergeChapterWithPreviousWithLocks(words, 1, [0]);
+    expect(blockedMerge.words.map((w) => w.chapterIndex)).toEqual([0, 0, 0, 1, 1, 1, 1]);
+
+    const blockedMoveOut = moveWordToChapterWithLocks(words, 'w1', 1, [0]);
+    expect(blockedMoveOut.words.find((w) => w.id === 'w1')?.chapterIndex).toBe(0);
+
+    const blockedMoveIn = moveWordToChapterWithLocks(words, 'w4', 0, [0]);
+    expect(blockedMoveIn.words.find((w) => w.id === 'w4')?.chapterIndex).toBe(1);
   });
 });
