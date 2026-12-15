@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
+  CheckCircle2,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Ear,
@@ -12,13 +14,14 @@ import {
   RotateCcw,
   Shuffle,
   SkipForward,
+  Type,
   Volume2,
   VolumeX,
   X,
 } from 'lucide-react';
 import { useLiveQuery } from 'dexie-react-hooks';
-import { db, recordDailyPractice } from '@/db/database';
-import { useAppStore } from '@/stores/useAppStore';
+import { db, normalizeWordKey, recordDailyPractice } from '@/db/database';
+import { UNPRACTICED_CHAPTER_INDEX, useAppStore } from '@/stores/useAppStore';
 import {
   calculateAccuracy,
   calculateWpm,
@@ -29,8 +32,12 @@ import {
 } from '@/services/typingEngine';
 import { soundManager } from '@/services/soundManager';
 import { speechManager } from '@/services/speechManager';
-import { recordWordOutcome, undoMistakeAndAdvanceProgress } from '@/services/srsScheduler';
-import { countChaptersFromWords } from '@/services/chapterManager';
+import {
+  isWordPracticed,
+  recordWordOutcome,
+  undoMistakeAndAdvanceProgress,
+} from '@/services/srsScheduler';
+import { countChaptersFromWords, sortWordsByChapterAndOrder } from '@/services/chapterManager';
 import { getPlatformShortcuts } from '@/utils/platform';
 import type { DictationHintLevel, WordEntry } from '@/types';
 import { WordDisplay } from '@/components/WordDisplay';
@@ -71,6 +78,8 @@ export const TypingPage: React.FC = () => {
     setDictationEnabled,
     dictationHintLevel,
     setDictationHintLevel,
+    firstLetterHint,
+    setFirstLetterHint,
     dictationShuffle,
     setDictationShuffle,
     showTranslation,
@@ -97,14 +106,33 @@ export const TypingPage: React.FC = () => {
     }
   }, [activeBook, activeBookId, setActiveBook]);
 
-  const bookWords = useLiveQuery(
+  const bookWordsRaw = useLiveQuery(
     async () => {
       if (!activeBook) return [];
-      return db.words.where('bookId').equals(activeBook.id).toArray();
+      const list = await db.words.where('bookId').equals(activeBook.id).toArray();
+      return sortWordsByChapterAndOrder(list);
     },
     [activeBook?.id],
-    [],
   );
+  const bookWords = bookWordsRaw ?? [];
+  const bookWordsLoaded = bookWordsRaw !== undefined;
+
+  const allProgressRaw = useLiveQuery(() => db.progress.toArray(), []);
+  const progressLoaded = allProgressRaw !== undefined;
+
+  const progressByKey = useMemo(
+    () => new Map((allProgressRaw ?? []).map((p) => [p.wordKey, p])),
+    [allProgressRaw],
+  );
+
+  const unpracticedWords = useMemo(
+    () =>
+      bookWords.filter((w) => !isWordPracticed(progressByKey.get(normalizeWordKey(w.word)))),
+    [bookWords, progressByKey],
+  );
+
+  const unpracticedWordsRef = useRef<WordEntry[]>([]);
+  unpracticedWordsRef.current = unpracticedWords;
 
   const chapterWordCounts = useMemo(() => {
     const counts = new Map<number, number>();
@@ -125,11 +153,15 @@ export const TypingPage: React.FC = () => {
     );
   }, [activeBook, bookWords]);
 
-  const safeChapterIdx = Math.min(activeChapterIndex, Math.max(0, totalChapters - 1));
+  const isUnpracticedMode = !practiceQueue && activeChapterIndex === UNPRACTICED_CHAPTER_INDEX;
+  const safeChapterIdx = isUnpracticedMode
+    ? UNPRACTICED_CHAPTER_INDEX
+    : Math.min(Math.max(0, activeChapterIndex), Math.max(0, totalChapters - 1));
 
   const chapterWords = useMemo(() => {
+    if (isUnpracticedMode) return [];
     return bookWords.filter((w) => w.chapterIndex === safeChapterIdx);
-  }, [bookWords, safeChapterIdx]);
+  }, [bookWords, safeChapterIdx, isUnpracticedMode]);
 
   // Active word sequence for current session
   const [sessionWords, setSessionWords] = useState<WordEntry[]>([]);
@@ -139,6 +171,7 @@ export const TypingPage: React.FC = () => {
   const [shakeKey, setShakeKey] = useState(0);
   const [peeking, setPeeking] = useState(false);
   const [eavesdropping, setEavesdropping] = useState(false);
+  const [wordCompleted, setWordCompleted] = useState(false);
 
   // Live session stats
   const [startedAt, setStartedAt] = useState<number | null>(null);
@@ -153,10 +186,24 @@ export const TypingPage: React.FC = () => {
 
   const errorResetTimerRef = useRef<number | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const advanceTimerRef = useRef<number | null>(null);
+  const advanceGenRef = useRef(0);
+  const pendingAdvanceRef = useRef<(() => void) | null>(null);
   const eavesdropTimerRef = useRef<number | null>(null);
   const eavesdroppingRef = useRef(false);
   const wordUsedPeekRef = useRef(false);
   const transitioningRef = useRef(false);
+
+  const effectiveFirstLetterHint = firstLetterHint || dictationHintLevel === 'first-letter';
+
+  const clearPendingAdvance = useCallback(() => {
+    advanceGenRef.current += 1;
+    if (advanceTimerRef.current) {
+      window.clearTimeout(advanceTimerRef.current);
+      advanceTimerRef.current = null;
+    }
+    pendingAdvanceRef.current = null;
+  }, []);
 
   const showToast = useCallback((msg: string) => {
     setToastMsg(msg);
@@ -205,21 +252,36 @@ export const TypingPage: React.FC = () => {
   }, [pronunciationEnabled, stopEavesdrop]);
 
   useEffect(() => {
-    return () => stopEavesdrop(true);
-  }, [stopEavesdrop]);
+    return () => {
+      stopEavesdrop(true);
+      clearPendingAdvance();
+    };
+  }, [stopEavesdrop, clearPendingAdvance]);
 
-  // Rebuild session words whenever source words, shuffle, dictation toggle, or explicit restart changes
-  const sourceWords = practiceQueue ? practiceQueue.words : chapterWords;
-
+  // Rebuild session words whenever chapter, book, custom queue, shuffle, dictation toggle, or explicit restart changes.
+  // For "未练单词", snapshot unpracticedWords on session start so practicing words updates the badge count live
+  // without resetting or interrupting the active session mid-way.
   useEffect(() => {
-    if (!sourceWords || sourceWords.length === 0) {
+    if (!practiceQueue && (!bookWordsLoaded || (isUnpracticedMode && !progressLoaded))) {
+      return;
+    }
+
+    const baseWords = practiceQueue
+      ? practiceQueue.words
+      : isUnpracticedMode
+        ? unpracticedWordsRef.current
+        : chapterWords;
+
+    clearPendingAdvance();
+    setWordCompleted(false);
+    if (!baseWords || baseWords.length === 0) {
       setSessionWords([]);
       setCurrentIdx(0);
       setTypingState(createInitialTypingState(''));
       return;
     }
     const list =
-      dictationEnabled && dictationShuffle ? shuffleArray(sourceWords) : [...sourceWords];
+      dictationEnabled && dictationShuffle ? shuffleArray(baseWords) : [...baseWords];
     setSessionWords(list);
     setCurrentIdx(0);
     setTypingState(createInitialTypingState(list[0].word));
@@ -234,7 +296,20 @@ export const TypingPage: React.FC = () => {
     setPeeking(false);
     wordUsedPeekRef.current = false;
     transitioningRef.current = false;
-  }, [sourceWords, dictationEnabled, dictationShuffle, sessionNonce]);
+  }, [
+    practiceQueue,
+    activeBook?.id,
+    safeChapterIdx,
+    isUnpracticedMode,
+    bookWordsLoaded,
+    bookWords.length,
+    progressLoaded,
+    chapterWords,
+    dictationEnabled,
+    dictationShuffle,
+    sessionNonce,
+    clearPendingAdvance,
+  ]);
 
   const currentWord = sessionWords[currentIdx] ?? null;
 
@@ -289,7 +364,9 @@ export const TypingPage: React.FC = () => {
       const title = practiceQueue
         ? practiceQueue.title
         : activeBook
-          ? `${activeBook.name} · Chapter ${safeChapterIdx + 1}`
+          ? isUnpracticedMode
+            ? `${activeBook.name} · 未练单词`
+            : `${activeBook.name} · Chapter ${safeChapterIdx + 1}`
           : '练习完成';
 
       setSummary({
@@ -302,7 +379,7 @@ export const TypingPage: React.FC = () => {
         mistakeWords: mistakeList,
         graduatedCount: finalGraduated,
         canEnterDictation: !dictationEnabled && sessionWords.length > 0,
-        hasNextChapter: !practiceQueue && safeChapterIdx + 1 < totalChapters,
+        hasNextChapter: !practiceQueue && !isUnpracticedMode && safeChapterIdx + 1 < totalChapters,
       });
     },
     [
@@ -312,6 +389,7 @@ export const TypingPage: React.FC = () => {
       sessionWords.length,
       practiceQueue,
       activeBook,
+      isUnpracticedMode,
       safeChapterIdx,
       dictationEnabled,
       totalChapters,
@@ -327,6 +405,25 @@ export const TypingPage: React.FC = () => {
       nextTotalKeys: number,
     ) => {
       transitioningRef.current = true;
+      setWordCompleted(true);
+      clearPendingAdvance();
+      const gen = advanceGenRef.current;
+
+      // Start the 2s minimum pause AND replay pronunciation simultaneously right on word completion;
+      // if audio lasts longer than 2s, wait until the audio actually finishes.
+      const minPausePromise = new Promise<void>((resolve) => {
+        advanceTimerRef.current = window.setTimeout(() => {
+          advanceTimerRef.current = null;
+          resolve();
+        }, 2000);
+      });
+
+      // Always pronounce the completed word (even when pre-typing pronunciation is muted)
+      // and wait for max(2s, actual audio duration) before advancing.
+      const audioPromise = speechManager.speakAndWait(completedEntry.word, {
+        accent,
+        rate: speechRate,
+      });
 
       let nextGraduated = graduatedCount;
       try {
@@ -355,24 +452,28 @@ export const TypingPage: React.FC = () => {
         setMistakeMap(nextMistakes);
       }
 
-      if (pronunciationEnabled && autoPronounceOnComplete) {
-        void speechManager.speak(completedEntry.word, { accent, rate: speechRate });
-      }
-
       const nextIndex = currentIdx + 1;
-      if (nextIndex >= sessionWords.length) {
-        window.setTimeout(() => {
+
+      const performAdvance = () => {
+        clearPendingAdvance();
+        speechManager.stop();
+        setWordCompleted(false);
+        if (nextIndex >= sessionWords.length) {
           void finishSession(nextMistakes, nextGraduated, nextCorrectChars, nextTotalKeys);
-          transitioningRef.current = false;
-        }, 160);
-      } else {
-        window.setTimeout(() => {
+        } else {
           setCurrentIdx(nextIndex);
           setTypingState(createInitialTypingState(sessionWords[nextIndex].word));
           setPeeking(false);
           wordUsedPeekRef.current = false;
-          transitioningRef.current = false;
-        }, 110);
+        }
+        transitioningRef.current = false;
+      };
+
+      pendingAdvanceRef.current = performAdvance;
+
+      await Promise.all([minPausePromise, audioPromise]);
+      if (gen === advanceGenRef.current) {
+        performAdvance();
       }
     },
     [
@@ -381,18 +482,23 @@ export const TypingPage: React.FC = () => {
       mistakeMap,
       dictationEnabled,
       pronunciationEnabled,
-      autoPronounceOnComplete,
       accent,
       speechRate,
       currentIdx,
       sessionWords,
       finishSession,
       showToast,
+      clearPendingAdvance,
     ],
   );
 
   const skipCurrentWord = useCallback(() => {
-    if (!currentWord || summary || transitioningRef.current) return;
+    if (!currentWord || summary) return;
+    if (pendingAdvanceRef.current) {
+      pendingAdvanceRef.current();
+      return;
+    }
+    if (transitioningRef.current) return;
     const nextIndex = currentIdx + 1;
     if (nextIndex >= sessionWords.length) {
       void finishSession(mistakeMap, graduatedCount, correctChars, totalKeystrokes);
@@ -417,7 +523,16 @@ export const TypingPage: React.FC = () => {
   // Global keyboard handler with full phrase space & shortcut isolation
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (summary || !currentWord || transitioningRef.current) return;
+      if (summary || !currentWord) return;
+
+      // During the 1.5s completed-word display pause, allow Enter / ArrowRight to skip ahead immediately
+      if (transitioningRef.current) {
+        if ((e.key === 'Enter' || e.key === 'ArrowRight') && pendingAdvanceRef.current) {
+          e.preventDefault();
+          pendingAdvanceRef.current();
+        }
+        return;
+      }
 
       // Ignore when user is typing in any input/select/textarea
       const target = e.target as HTMLElement | null;
@@ -631,194 +746,258 @@ export const TypingPage: React.FC = () => {
   }
 
   return (
-    <div className="mx-auto flex min-h-[calc(100vh-4rem)] max-w-5xl flex-col px-4 sm:px-6 py-5">
-      {/* Sub-toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200/80 dark:border-slate-800/80 bg-white/80 dark:bg-slate-900/70 px-3.5 py-2.5 shadow-sm">
-        {/* Left: Book & Chapter OR Active Custom Queue */}
-        {practiceQueue ? (
-          <div className="flex items-center gap-2.5">
-            <span className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-100 dark:bg-indigo-950/80 px-2.5 py-1 text-xs font-semibold text-indigo-700 dark:text-indigo-300">
-              {practiceQueue.mode === 'review' ? '今日复习专场' : '错题消灭专场'}
-            </span>
-            <span className="text-sm font-medium text-slate-800 dark:text-slate-100">
-              {practiceQueue.title}
-            </span>
-            <button
-              type="button"
-              onClick={clearCustomQueue}
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 px-2 py-1 text-xs text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
-            >
-              <X className="h-3.5 w-3.5" />
-              返回词书
-            </button>
-          </div>
-        ) : (
-          <div className="flex flex-wrap items-center gap-2">
-            <select
-              aria-label="选择词书"
-              value={activeBook?.id ?? ''}
-              onChange={(e) => setActiveBook(e.target.value, 0)}
-              className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2.5 py-1.5 text-xs sm:text-sm font-medium text-slate-800 dark:text-slate-100 focus:border-indigo-500 focus:outline-none max-w-[180px] sm:max-w-[240px]"
-            >
-              {books?.map((b) => (
-                <option key={b.id} value={b.id}>
-                  {b.name} ({b.wordCount})
-                </option>
-              ))}
-            </select>
-
-            <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800">
+    <div className="mx-auto flex w-full flex-1 max-w-5xl flex-col px-4 sm:px-6 py-3 sm:py-4">
+      {/* Control Bar: 2 balanced left-right rows, Safari-friendly flat controls */}
+      <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800/80 bg-white/90 dark:bg-slate-900/80 shadow-sm">
+        {/* Row 1: Book & Chapter (Left) + Audio & Display Toggles (Right) */}
+        <div className="flex flex-wrap items-center justify-between gap-2.5 px-3.5 py-2.5">
+          {/* Left: Book & Chapter OR Active Custom Queue */}
+          {practiceQueue ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex h-8 items-center gap-1.5 rounded-xl bg-indigo-100 dark:bg-indigo-950/80 px-2.5 text-xs font-semibold text-indigo-700 dark:text-indigo-300">
+                {practiceQueue.mode === 'review' ? '今日复习专场' : '错题消灭专场'}
+              </span>
+              <span className="text-sm font-medium text-slate-800 dark:text-slate-100">
+                {practiceQueue.title}
+              </span>
               <button
                 type="button"
-                disabled={safeChapterIdx <= 0}
-                onClick={() => setActiveChapter(safeChapterIdx - 1)}
-                className="p-1.5 text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 disabled:opacity-30"
-                title="上一章"
+                onClick={clearCustomQueue}
+                className="inline-flex h-8 items-center gap-1 rounded-xl border border-slate-200 dark:border-slate-700 px-2.5 text-xs text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
               >
-                <ChevronLeft className="h-4 w-4" />
-              </button>
-              <select
-                aria-label="选择章节"
-                value={safeChapterIdx}
-                onChange={(e) => setActiveChapter(Number(e.target.value))}
-                className="bg-transparent px-1 py-1 text-xs font-medium text-slate-700 dark:text-slate-200 focus:outline-none"
-              >
-                {Array.from({ length: totalChapters }, (_, i) => {
-                  const count = chapterWordCounts.get(i);
-                  return (
-                    <option key={i} value={i}>
-                      Chapter {i + 1} / {totalChapters}
-                      {count !== undefined ? ` (${count} 词)` : ''}
-                    </option>
-                  );
-                })}
-              </select>
-              <button
-                type="button"
-                disabled={safeChapterIdx >= totalChapters - 1}
-                onClick={() => setActiveChapter(safeChapterIdx + 1)}
-                className="p-1.5 text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 disabled:opacity-30"
-                title="下一章"
-              >
-                <ChevronRight className="h-4 w-4" />
+                <X className="h-3.5 w-3.5" />
+                返回词书
               </button>
             </div>
+          ) : (
+            <div className="flex flex-wrap items-center gap-2">
+              {/* Safari-safe custom flat Book selector */}
+              <div className="relative inline-flex items-center">
+                <select
+                  aria-label="选择词书"
+                  value={activeBook?.id ?? ''}
+                  onChange={(e) => setActiveBook(e.target.value, 0)}
+                  className="h-8 appearance-none rounded-xl border border-slate-200/90 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/90 pl-3 pr-7 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:border-slate-300 dark:hover:border-slate-600 focus:border-indigo-500 focus:outline-none max-w-[190px] sm:max-w-[230px] truncate cursor-pointer transition-colors"
+                >
+                  {books?.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.name} ({b.wordCount})
+                    </option>
+                  ))}
+                </select>
+                <ChevronDown className="pointer-events-none absolute right-2 h-3.5 w-3.5 text-slate-400" />
+              </div>
+
+              {/* Safari-safe Chapter stepper */}
+              <div className="inline-flex h-8 items-center rounded-xl border border-slate-200/90 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/90">
+                <button
+                  type="button"
+                  disabled={isUnpracticedMode || safeChapterIdx <= 0}
+                  onClick={() => setActiveChapter(safeChapterIdx - 1)}
+                  className="flex h-full items-center px-2 text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 disabled:opacity-30 transition-colors"
+                  title="上一章"
+                >
+                  <ChevronLeft className="h-3.5 w-3.5" />
+                </button>
+                <div className="relative inline-flex h-full items-center">
+                  <select
+                    aria-label="选择章节"
+                    value={safeChapterIdx}
+                    onChange={(e) => setActiveChapter(Number(e.target.value))}
+                    className="h-full appearance-none bg-transparent pl-1.5 pr-6 text-xs font-medium text-slate-700 dark:text-slate-200 focus:outline-none cursor-pointer"
+                  >
+                    <option value={UNPRACTICED_CHAPTER_INDEX}>
+                      未练单词 ({unpracticedWords.length} 词)
+                    </option>
+                    {Array.from({ length: totalChapters }, (_, i) => {
+                      const count = chapterWordCounts.get(i);
+                      return (
+                        <option key={i} value={i}>
+                          Chapter {i + 1} / {totalChapters}
+                          {count !== undefined ? ` (${count} 词)` : ''}
+                        </option>
+                      );
+                    })}
+                  </select>
+                  <ChevronDown className="pointer-events-none absolute right-1.5 h-3 w-3 text-slate-400" />
+                </div>
+                <button
+                  type="button"
+                  disabled={isUnpracticedMode || safeChapterIdx >= totalChapters - 1}
+                  onClick={() => setActiveChapter(safeChapterIdx + 1)}
+                  className="flex h-full items-center px-2 text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 disabled:opacity-30 transition-colors"
+                  title="下一章"
+                >
+                  <ChevronRight className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Right: Audio & Display Segmented Tray */}
+          <div className="inline-flex items-center gap-0.5 rounded-xl bg-slate-100/90 dark:bg-slate-800/80 p-1">
+            <button
+              type="button"
+              onClick={() => {
+                const next = !pronunciationEnabled;
+                setPronunciationEnabled(next);
+                if (!next) {
+                  speechManager.stop();
+                } else if (currentWord) {
+                  void speechManager.speak(currentWord.word, { accent, rate: speechRate });
+                }
+              }}
+              title={pronunciationEnabled ? '关闭单词与短语读音' : '开启单词与短语读音'}
+              aria-pressed={pronunciationEnabled}
+              className={`inline-flex h-6 items-center gap-1 rounded-lg px-2.5 text-xs font-medium transition-all ${
+                pronunciationEnabled
+                  ? 'bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-300 shadow-sm'
+                  : 'text-slate-400 hover:text-slate-600 dark:hover:text-slate-300'
+              }`}
+            >
+              {pronunciationEnabled ? (
+                <Volume2 className="h-3.5 w-3.5" />
+              ) : (
+                <VolumeX className="h-3.5 w-3.5" />
+              )}
+              读音
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowPhonetic(!showPhonetic)}
+              title="显示/隐藏音标"
+              aria-pressed={showPhonetic}
+              className={`inline-flex h-6 items-center rounded-lg px-2.5 text-xs font-medium transition-all ${
+                showPhonetic
+                  ? 'bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 shadow-sm'
+                  : 'text-slate-400 hover:text-slate-600 dark:hover:text-slate-300'
+              }`}
+            >
+              音标
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowTranslation(!showTranslation)}
+              title={`显示/隐藏中文释义 (${shortcuts.toggleTransKey})`}
+              aria-pressed={showTranslation}
+              className={`inline-flex h-6 items-center rounded-lg px-2.5 text-xs font-medium transition-all ${
+                showTranslation
+                  ? 'bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 shadow-sm'
+                  : 'text-slate-400 hover:text-slate-600 dark:hover:text-slate-300'
+              }`}
+            >
+              释义
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowSentences(!showSentences)}
+              title="显示/隐藏双语例句"
+              aria-pressed={showSentences}
+              className={`inline-flex h-6 items-center gap-1 rounded-lg px-2.5 text-xs font-medium transition-all ${
+                showSentences
+                  ? 'bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 shadow-sm'
+                  : 'text-slate-400 hover:text-slate-600 dark:hover:text-slate-300'
+              }`}
+            >
+              <FileText className="h-3 w-3" />
+              例句
+            </button>
           </div>
-        )}
+        </div>
 
-        {/* Right: Mode & Display Controls */}
-        <div className="flex flex-wrap items-center gap-1.5">
-          {/* Dictation toggle */}
-          <button
-            type="button"
-            onClick={() => setDictationEnabled(!dictationEnabled)}
-            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
-              dictationEnabled
-                ? 'border-violet-500 bg-violet-50 text-violet-700 dark:border-violet-600 dark:bg-violet-950/60 dark:text-violet-300'
-                : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
-            }`}
-          >
-            {dictationEnabled ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-            默写模式
-          </button>
+        {/* Row 2: Practice & Dictation Mode (Left) + Hint & Shuffle Controls (Right) */}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 dark:border-slate-800/80 px-3.5 py-2">
+          {/* Left: Dictation Mode Switch + Sub-mode Segmented Toggle */}
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setDictationEnabled(!dictationEnabled)}
+              aria-pressed={dictationEnabled}
+              className={`inline-flex h-7 items-center gap-1.5 rounded-xl border px-3 text-xs font-medium transition-all ${
+                dictationEnabled
+                  ? 'border-violet-500/80 bg-violet-50 text-violet-700 dark:border-violet-500 dark:bg-violet-950/60 dark:text-violet-300'
+                  : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+              }`}
+            >
+              {dictationEnabled ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+              默写模式
+            </button>
 
-          {dictationEnabled && (
-            <>
-              <select
-                aria-label="默写提示级别"
-                value={dictationHintLevel}
-                onChange={(e) => setDictationHintLevel(e.target.value as DictationHintLevel)}
-                className="rounded-lg border border-violet-200 dark:border-violet-800 bg-violet-50/50 dark:bg-violet-950/40 px-2 py-1.5 text-xs font-medium text-violet-700 dark:text-violet-300 focus:outline-none"
+            {dictationEnabled && (
+              <div
+                role="group"
+                aria-label="默写模式选项"
+                className="inline-flex h-7 items-center rounded-xl bg-violet-50/80 dark:bg-violet-950/40 p-0.5 border border-violet-200/70 dark:border-violet-800/60"
               >
-                <option value="hidden">全隐藏拼写</option>
-                <option value="first-letter">首字母提示</option>
-                <option value="audio-only">纯听写（隐藏释义）</option>
-              </select>
+                <button
+                  type="button"
+                  onClick={() => setDictationHintLevel('hidden')}
+                  className={`h-full rounded-lg px-2.5 text-[11px] font-medium transition-all ${
+                    dictationHintLevel !== 'audio-only'
+                      ? 'bg-white dark:bg-violet-900/80 text-violet-700 dark:text-violet-200 shadow-sm'
+                      : 'text-violet-500/80 hover:text-violet-700 dark:text-violet-400'
+                  }`}
+                >
+                  常规默写
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDictationHintLevel('audio-only')}
+                  className={`h-full rounded-lg px-2.5 text-[11px] font-medium transition-all ${
+                    dictationHintLevel === 'audio-only'
+                      ? 'bg-white dark:bg-violet-900/80 text-violet-700 dark:text-violet-200 shadow-sm'
+                      : 'text-violet-500/80 hover:text-violet-700 dark:text-violet-400'
+                  }`}
+                >
+                  纯听写
+                </button>
+              </div>
+            )}
+          </div>
 
+          {/* Right: First-letter Hint & Shuffle Controls */}
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                const next = !effectiveFirstLetterHint;
+                setFirstLetterHint(next);
+                if (dictationHintLevel === 'first-letter') {
+                  setDictationHintLevel('hidden');
+                }
+              }}
+              title="默写模式下是否显示每个单词的首字母提示"
+              aria-pressed={effectiveFirstLetterHint}
+              className={`inline-flex h-7 items-center gap-1 rounded-xl border px-2.5 text-xs font-medium transition-all ${
+                effectiveFirstLetterHint
+                  ? 'border-indigo-500/80 bg-indigo-50 text-indigo-700 dark:border-indigo-500 dark:bg-indigo-950/60 dark:text-indigo-300'
+                  : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+              }`}
+            >
+              <Type className="h-3.5 w-3.5" />
+              首字母提示
+            </button>
+
+            {dictationEnabled && (
               <button
                 type="button"
                 onClick={() => setDictationShuffle(!dictationShuffle)}
                 title="默写乱序出题"
-                className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1.5 text-xs font-medium transition-colors ${
+                aria-pressed={dictationShuffle}
+                className={`inline-flex h-7 items-center gap-1 rounded-xl border px-2.5 text-xs font-medium transition-all ${
                   dictationShuffle
-                    ? 'border-violet-500 bg-violet-50 text-violet-700 dark:bg-violet-950/60 dark:text-violet-300'
+                    ? 'border-violet-500/80 bg-violet-50 text-violet-700 dark:border-violet-500 dark:bg-violet-950/60 dark:text-violet-300'
                     : 'border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800'
                 }`}
               >
                 <Shuffle className="h-3.5 w-3.5" />
-                乱序
+                乱序出题
               </button>
-            </>
-          )}
-
-          <div className="h-4 w-px bg-slate-200 dark:bg-slate-800 mx-0.5 hidden sm:block" />
-
-          <button
-            type="button"
-            onClick={() => {
-              const next = !pronunciationEnabled;
-              setPronunciationEnabled(next);
-              if (!next) {
-                speechManager.stop();
-              } else if (currentWord) {
-                void speechManager.speak(currentWord.word, { accent, rate: speechRate });
-              }
-            }}
-            title={pronunciationEnabled ? '关闭单词与短语读音' : '开启单词与短语读音'}
-            aria-pressed={pronunciationEnabled}
-            className={`inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-medium transition-colors ${
-              pronunciationEnabled
-                ? 'bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-100'
-                : 'text-slate-400 hover:text-slate-600 dark:hover:text-slate-300'
-            }`}
-          >
-            {pronunciationEnabled ? (
-              <Volume2 className="h-3.5 w-3.5 text-indigo-500" />
-            ) : (
-              <VolumeX className="h-3.5 w-3.5" />
             )}
-            读音
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setShowTranslation(!showTranslation)}
-            title={`显示/隐藏中文释义 (${shortcuts.toggleTransKey})`}
-            className={`inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-medium transition-colors ${
-              showTranslation
-                ? 'bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-100'
-                : 'text-slate-400 hover:text-slate-600 dark:hover:text-slate-300'
-            }`}
-          >
-            释义
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setShowSentences(!showSentences)}
-            title="显示/隐藏双语例句"
-            className={`inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-medium transition-colors ${
-              showSentences
-                ? 'bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-100'
-                : 'text-slate-400 hover:text-slate-600 dark:hover:text-slate-300'
-            }`}
-          >
-            <FileText className="h-3.5 w-3.5" />
-            例句
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setShowPhonetic(!showPhonetic)}
-            title="显示/隐藏音标"
-            className={`inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-medium transition-colors ${
-              showPhonetic
-                ? 'bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-100'
-                : 'text-slate-400 hover:text-slate-600 dark:hover:text-slate-300'
-            }`}
-          >
-            音标
-          </button>
+          </div>
         </div>
       </div>
 
@@ -832,7 +1011,7 @@ export const TypingPage: React.FC = () => {
       {/* Main Typing Stage */}
       <main
         onClick={() => soundManager.unlock()}
-        className="flex flex-1 flex-col items-center justify-center py-8 sm:py-12"
+        className="flex flex-1 flex-col items-center justify-center py-5 sm:py-8"
       >
         {currentWord ? (
           <div className="w-full flex flex-col items-center">
@@ -859,6 +1038,8 @@ export const TypingPage: React.FC = () => {
               shakeKey={shakeKey}
               dictationEnabled={dictationEnabled}
               dictationHintLevel={dictationHintLevel}
+              firstLetterHint={effectiveFirstLetterHint}
+              isCompleted={wordCompleted}
               peeking={peeking}
             />
 
@@ -950,8 +1131,34 @@ export const TypingPage: React.FC = () => {
               showSentences={showSentences}
               dictationEnabled={dictationEnabled}
               dictationHintLevel={dictationHintLevel}
-              peeking={peeking}
+              peeking={peeking || wordCompleted}
             />
+          </div>
+        ) : isUnpracticedMode ? (
+          <div className="text-center max-w-sm">
+            <CheckCircle2 className="mx-auto h-11 w-11 text-emerald-500 mb-3 opacity-90" />
+            <h3 className="text-base font-bold text-slate-800 dark:text-slate-100">
+              本词书所有词条均已练习过！
+            </h3>
+            <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">
+              系统会自动追踪新增或未练词条，当你向本词书追加新词后，它们会自动出现在「未练单词」中。
+            </p>
+            <div className="mt-5 flex items-center justify-center gap-2">
+              <button
+                type="button"
+                onClick={() => setActiveChapter(0)}
+                className="rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-500 transition-colors"
+              >
+                回到 Chapter 1
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('review')}
+                className="rounded-xl border border-slate-200 dark:border-slate-700 px-4 py-2 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
+              >
+                查看复习计划
+              </button>
+            </div>
           </div>
         ) : (
           <div className="text-center text-sm text-slate-400 dark:text-slate-500">
@@ -1050,9 +1257,19 @@ export const TypingPage: React.FC = () => {
             setSessionNonce((n) => n + 1);
           }}
           onEnterDictation={() => {
+            const practicedBatch = [...sessionWords];
             setSummary(null);
-            setDictationEnabled(true);
-            setSessionNonce((n) => n + 1);
+            if (isUnpracticedMode && practicedBatch.length > 0) {
+              startCustomQueue({
+                mode: 'chapter',
+                title: `${activeBook?.name ?? ''} · 未练单词默写 (${practicedBatch.length} 词)`,
+                words: practicedBatch,
+                forceDictation: true,
+              });
+            } else {
+              setDictationEnabled(true);
+              setSessionNonce((n) => n + 1);
+            }
           }}
           onPracticeMistakes={() => {
             const list = summary.mistakeWords;

@@ -11,6 +11,9 @@ import type {
   ThemeMode,
 } from '@/types';
 
+/** Sentinel chapterIndex representing the dynamic "未练单词" view for the active book */
+export const UNPRACTICED_CHAPTER_INDEX = -1;
+
 export const DEFAULT_SETTINGS: AppSettings = {
   theme: 'system',
   soundPack: 'cherry-brown',
@@ -19,11 +22,12 @@ export const DEFAULT_SETTINGS: AppSettings = {
   pronunciationEnabled: true,
   accent: 'us',
   autoPronounceOnNew: true,
-  autoPronounceOnComplete: false,
+  autoPronounceOnComplete: true,
   speechRate: 1.0,
   errorBehavior: 'reset',
   dictationEnabled: false,
   dictationHintLevel: 'hidden',
+  firstLetterHint: false,
   dictationShuffle: false,
   showTranslation: true,
   showSentences: true,
@@ -50,6 +54,7 @@ interface AppState extends AppSettings {
   setErrorBehavior: (behavior: ErrorBehavior) => void;
   setDictationEnabled: (enabled: boolean) => void;
   setDictationHintLevel: (level: DictationHintLevel) => void;
+  setFirstLetterHint: (enabled: boolean) => void;
   setDictationShuffle: (shuffle: boolean) => void;
   setShowTranslation: (show: boolean) => void;
   setShowSentences: (show: boolean) => void;
@@ -83,6 +88,7 @@ export const useAppStore = create<AppState>()(
       setErrorBehavior: (errorBehavior) => set({ errorBehavior }),
       setDictationEnabled: (dictationEnabled) => set({ dictationEnabled }),
       setDictationHintLevel: (dictationHintLevel) => set({ dictationHintLevel }),
+      setFirstLetterHint: (firstLetterHint) => set({ firstLetterHint }),
       setDictationShuffle: (dictationShuffle) => set({ dictationShuffle }),
       setShowTranslation: (showTranslation) => set({ showTranslation }),
       setShowSentences: (showSentences) => set({ showSentences }),
@@ -92,7 +98,13 @@ export const useAppStore = create<AppState>()(
       setActiveBook: (activeBookId, chapterIndex = 0) =>
         set({ activeBookId, activeChapterIndex: chapterIndex, practiceQueue: null }),
       setActiveChapter: (activeChapterIndex) =>
-        set({ activeChapterIndex: Math.max(0, activeChapterIndex), practiceQueue: null }),
+        set({
+          activeChapterIndex:
+            activeChapterIndex === UNPRACTICED_CHAPTER_INDEX
+              ? UNPRACTICED_CHAPTER_INDEX
+              : Math.max(0, activeChapterIndex),
+          practiceQueue: null,
+        }),
       startCustomQueue: (practiceQueue) =>
         set({
           practiceQueue,
@@ -118,6 +130,7 @@ export const useAppStore = create<AppState>()(
           errorBehavior: s.errorBehavior,
           dictationEnabled: s.dictationEnabled,
           dictationHintLevel: s.dictationHintLevel,
+          firstLetterHint: s.firstLetterHint,
           dictationShuffle: s.dictationShuffle,
           showTranslation: s.showTranslation,
           showSentences: s.showSentences,
@@ -143,6 +156,7 @@ export const useAppStore = create<AppState>()(
         errorBehavior: state.errorBehavior,
         dictationEnabled: state.dictationEnabled,
         dictationHintLevel: state.dictationHintLevel,
+        firstLetterHint: state.firstLetterHint,
         dictationShuffle: state.dictationShuffle,
         showTranslation: state.showTranslation,
         showSentences: state.showSentences,

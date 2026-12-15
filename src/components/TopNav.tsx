@@ -70,8 +70,8 @@ export const TopNav: React.FC = () => {
   ];
 
   return (
-    <header className="sticky top-0 z-30 border-b border-slate-200/80 dark:border-slate-800/80 bg-white/80 dark:bg-slate-950/80 backdrop-blur-md">
-      <div className="mx-auto flex h-16 max-w-6xl items-center justify-between px-4 sm:px-6">
+    <header className="sticky top-0 z-30 shrink-0 border-b border-slate-200/80 dark:border-slate-800/80 bg-white/85 dark:bg-slate-950/85 backdrop-blur-md">
+      <div className="mx-auto flex h-14 sm:h-16 max-w-6xl items-center justify-between px-4 sm:px-6">
         {/* Brand */}
         <button
           type="button"
@@ -87,7 +87,7 @@ export const TopNav: React.FC = () => {
                 TypeQwerty
               </span>
               <span className="rounded-full bg-indigo-50 dark:bg-indigo-950/80 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-600 dark:text-indigo-300 border border-indigo-200/60 dark:border-indigo-800/60">
-                v1.1.2
+                v1.2.0
               </span>
             </div>
             <p className="text-[11px] text-slate-400 dark:text-slate-500 leading-none mt-0.5">
@@ -97,7 +97,7 @@ export const TopNav: React.FC = () => {
         </button>
 
         {/* Center Nav */}
-        <nav className="flex items-center gap-1 overflow-x-auto py-1">
+        <nav className="no-scrollbar flex items-center gap-1 overflow-x-auto py-1">
           {navItems.map((item) => {
             const Icon = item.icon;
             const isActive = activeTab === item.id;

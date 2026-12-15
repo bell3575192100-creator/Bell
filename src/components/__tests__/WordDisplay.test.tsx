@@ -53,6 +53,40 @@ describe('WordDisplay', () => {
     expect(text).toContain('t');
     expect(text).toContain('i');
     expect(text).not.toContain('r');
+
+    // Independent firstLetterHint switch works even in audio-only dictation mode
+    rerender(
+      <WordDisplay
+        target="break the ice"
+        typed=""
+        hasError={false}
+        shakeKey={0}
+        dictationEnabled={true}
+        dictationHintLevel="audio-only"
+        firstLetterHint={true}
+        peeking={false}
+      />,
+    );
+    const audioFirstLetterText = screen.getByLabelText('typing-word-stage').textContent ?? '';
+    expect(audioFirstLetterText).toContain('b');
+    expect(audioFirstLetterText).toContain('t');
+    expect(audioFirstLetterText).toContain('i');
+    expect(audioFirstLetterText).not.toContain('r');
+
+    // Completed state reveals full word cleanly during 1.5s pause
+    rerender(
+      <WordDisplay
+        target="study"
+        typed="study"
+        hasError={false}
+        shakeKey={0}
+        dictationEnabled={true}
+        dictationHintLevel="hidden"
+        isCompleted={true}
+        peeking={false}
+      />,
+    );
+    expect(screen.getByLabelText('typing-word-stage').textContent).toBe('study');
   });
 
   it('applies shake class on error', () => {

@@ -1,6 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  ArrowUpDown,
+  Calendar,
   Check,
+  Clock,
   GitMerge,
   Layers,
   RotateCcw,
@@ -13,9 +16,13 @@ import {
   groupWordsByChapter,
   mergeChapterWithPrevious,
   moveWordToChapter,
+  sortWordsByAddedTime,
   splitByFixedSize,
   splitChapterBeforeWord,
+  splitChaptersByAddedBatch,
+  splitChaptersByAddedDate,
   splitIntoChapterCount,
+  type TimeSortDirection,
 } from '@/services/chapterManager';
 import type { WordBook, WordEntry } from '@/types';
 
@@ -23,6 +30,15 @@ interface Props {
   book: WordBook;
   onClose: () => void;
   onSaved?: (chapterCount: number) => void;
+}
+
+function formatShortAddedTime(ts: number): string {
+  const d = new Date(ts);
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  return `${m}/${day} ${hh}:${mm}`;
 }
 
 export const ManageChaptersModal: React.FC<Props> = ({ book, onClose, onSaved }) => {
@@ -36,7 +52,10 @@ export const ManageChaptersModal: React.FC<Props> = ({ book, onClose, onSaved })
   const [countInput, setCountInput] = useState<number>(
     Math.max(2, book.chapterCount ?? Math.ceil(book.wordCount / Math.max(1, book.chapterSize))),
   );
+  const [timeDir, setTimeDir] = useState<TimeSortDirection>('asc');
+  const [orderChanged, setOrderChanged] = useState(false);
   const [usedFixedSize, setUsedFixedSize] = useState<number | null>(null);
+  const [actionHint, setActionHint] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -60,23 +79,27 @@ export const ManageChaptersModal: React.FC<Props> = ({ book, onClose, onSaved })
   const totalChapters = groups.length;
 
   const isDirty = useMemo(() => {
+    if (orderChanged) return true;
     if (draftWords.length !== initialWords.length) return true;
     const initMap = new Map(initialWords.map((w) => [w.id, w.chapterIndex]));
     return draftWords.some((w) => initMap.get(w.id) !== w.chapterIndex);
-  }, [draftWords, initialWords]);
+  }, [draftWords, initialWords, orderChanged]);
 
   const handleSplitBefore = (wordId: string) => {
     setUsedFixedSize(null);
+    setActionHint(null);
     setDraftWords((prev) => splitChapterBeforeWord(prev, wordId));
   };
 
   const handleMergePrev = (chapterIndex: number) => {
     setUsedFixedSize(null);
+    setActionHint(null);
     setDraftWords((prev) => mergeChapterWithPrevious(prev, chapterIndex));
   };
 
   const handleMoveWord = (wordId: string, targetChapter: number) => {
     setUsedFixedSize(null);
+    setActionHint(null);
     setDraftWords((prev) => moveWordToChapter(prev, wordId, targetChapter));
   };
 
@@ -84,6 +107,7 @@ export const ManageChaptersModal: React.FC<Props> = ({ book, onClose, onSaved })
     const size = Math.max(1, Math.min(200, Math.round(sizeInput || 1)));
     setSizeInput(size);
     setUsedFixedSize(size);
+    setActionHint(`已按每章 ${size} 词均分`);
     setDraftWords((prev) => splitByFixedSize(prev, size));
   };
 
@@ -91,12 +115,53 @@ export const ManageChaptersModal: React.FC<Props> = ({ book, onClose, onSaved })
     const count = Math.max(1, Math.min(draftWords.length || 1, Math.round(countInput || 1)));
     setCountInput(count);
     setUsedFixedSize(null);
+    setActionHint(`已均匀拆分为 ${count} 章`);
     setDraftWords((prev) => splitIntoChapterCount(prev, count));
+  };
+
+  const handleSplitByAddedDate = () => {
+    setUsedFixedSize(null);
+    setOrderChanged(true);
+    const next = splitChaptersByAddedDate(draftWords, timeDir, book.createdAt);
+    setDraftWords(next);
+    const chCount = groupWordsByChapter(next).length;
+    setActionHint(
+      chCount <= 1
+        ? `已按添加时间（${timeDir === 'asc' ? '早→晚' : '晚→早'}）排序；当前词条都在同一天添加，故归为 1 章（后续不同天追加新词时将自动按天分章）`
+        : `已按添加日期（${timeDir === 'asc' ? '早→晚' : '晚→早'}）自动切分为 ${chCount} 章`,
+    );
+  };
+
+  const handleSplitByAddedBatch = () => {
+    setUsedFixedSize(null);
+    setOrderChanged(true);
+    const next = splitChaptersByAddedBatch(draftWords, timeDir, book.createdAt, 5);
+    setDraftWords(next);
+    const chCount = groupWordsByChapter(next).length;
+    setActionHint(
+      chCount <= 1
+        ? `已按添加时间（${timeDir === 'asc' ? '早→晚' : '晚→早'}）排序；当前词条均在同一批次导入，故归为 1 章（后续使用「追加」导入新词后将按批次自动切分）`
+        : `已按导入批次（${timeDir === 'asc' ? '早→晚' : '晚→早'}）自动切分为 ${chCount} 章`,
+    );
+  };
+
+  const handleSortByTimeAndSplitSize = () => {
+    const size = Math.max(1, Math.min(200, Math.round(sizeInput || 20)));
+    setSizeInput(size);
+    setUsedFixedSize(size);
+    setOrderChanged(true);
+    const sorted = sortWordsByAddedTime(draftWords, timeDir, book.createdAt);
+    setDraftWords(splitByFixedSize(sorted, size));
+    setActionHint(
+      `已按添加时间（${timeDir === 'asc' ? '早→晚' : '晚→早'}）排序并按每章 ${size} 词切分`,
+    );
   };
 
   const handleReset = () => {
     setDraftWords(initialWords);
     setUsedFixedSize(null);
+    setOrderChanged(false);
+    setActionHint(null);
   };
 
   const handleSave = async () => {
@@ -104,6 +169,7 @@ export const ManageChaptersModal: React.FC<Props> = ({ book, onClose, onSaved })
     try {
       const res = await saveManualChapters(book.id, draftWords, {
         customChapters: usedFixedSize === null,
+        persistOrder: orderChanged,
         ...(usedFixedSize !== null ? { chapterSize: usedFixedSize } : {}),
       });
       onSaved?.(res.chapterCount);
@@ -129,7 +195,7 @@ export const ManageChaptersModal: React.FC<Props> = ({ book, onClose, onSaved })
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                 共 {draftWords.length} 词条 · 当前分为{' '}
                 <strong className="text-indigo-600 dark:text-indigo-400">{totalChapters}</strong> 章
-                （点击任意词条旁的「✂️ 切分」即可从该词起开启新章）
+                （支持按添加时间切分，或点击任意词条旁的「从此切分」开启新章）
               </p>
             </div>
           </div>
@@ -143,74 +209,151 @@ export const ManageChaptersModal: React.FC<Props> = ({ book, onClose, onSaved })
           </button>
         </div>
 
-        {/* Quick Split Toolbar */}
-        <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-slate-100 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/40 px-5 py-3 text-xs">
-          <div className="flex flex-wrap items-center gap-3">
-            <div className="flex items-center gap-1.5">
-              <span className="text-slate-500 dark:text-slate-400">按每章词数：</span>
-              <input
-                type="number"
-                min={1}
-                max={200}
-                value={sizeInput}
-                onChange={(e) => setSizeInput(Number(e.target.value))}
-                className="w-16 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1 text-center font-mono text-xs text-slate-800 dark:text-slate-100 focus:border-indigo-500 focus:outline-none"
-              />
-              <button
-                type="button"
-                onClick={handleApplyFixedSize}
-                className="rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-2.5 py-1 font-medium text-slate-700 dark:text-slate-200 hover:border-indigo-400 hover:text-indigo-600 dark:hover:text-indigo-300 transition-colors"
-              >
-                均分
-              </button>
+        {/* Quick Split Toolbars */}
+        <div className="border-b border-slate-100 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/40 px-5 py-3 space-y-2.5 text-xs">
+          {/* Row A: Split by Size / Count */}
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex flex-wrap items-center gap-3">
+              <div className="flex items-center gap-1.5">
+                <span className="text-slate-500 dark:text-slate-400">按每章词数：</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={200}
+                  value={sizeInput}
+                  onChange={(e) => setSizeInput(Number(e.target.value))}
+                  className="w-16 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1 text-center font-mono text-xs text-slate-800 dark:text-slate-100 focus:border-indigo-500 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={handleApplyFixedSize}
+                  className="rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-2.5 py-1 font-medium text-slate-700 dark:text-slate-200 hover:border-indigo-400 hover:text-indigo-600 dark:hover:text-indigo-300 transition-colors"
+                >
+                  均分
+                </button>
+              </div>
+
+              <div className="h-4 w-px bg-slate-200 dark:bg-slate-800 hidden sm:block" />
+
+              <div className="flex items-center gap-1.5">
+                <span className="text-slate-500 dark:text-slate-400">按总章数：</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={Math.max(1, draftWords.length)}
+                  value={countInput}
+                  onChange={(e) => setCountInput(Number(e.target.value))}
+                  className="w-16 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1 text-center font-mono text-xs text-slate-800 dark:text-slate-100 focus:border-indigo-500 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={handleApplyChapterCount}
+                  className="rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-2.5 py-1 font-medium text-slate-700 dark:text-slate-200 hover:border-indigo-400 hover:text-indigo-600 dark:hover:text-indigo-300 transition-colors"
+                >
+                  拆为 {Math.max(1, Math.min(draftWords.length || 1, Math.round(countInput || 1)))} 章
+                </button>
+              </div>
             </div>
 
-            <div className="h-4 w-px bg-slate-200 dark:bg-slate-800 hidden sm:block" />
-
             <div className="flex items-center gap-1.5">
-              <span className="text-slate-500 dark:text-slate-400">按总章数：</span>
-              <input
-                type="number"
-                min={1}
-                max={Math.max(1, draftWords.length)}
-                value={countInput}
-                onChange={(e) => setCountInput(Number(e.target.value))}
-                className="w-16 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1 text-center font-mono text-xs text-slate-800 dark:text-slate-100 focus:border-indigo-500 focus:outline-none"
-              />
+              {totalChapters > 1 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setUsedFixedSize(null);
+                    setActionHint('已合并为 1 章');
+                    setDraftWords((prev) => splitIntoChapterCount(prev, 1));
+                  }}
+                  className="rounded-lg px-2 py-1 text-slate-500 hover:bg-slate-200/70 dark:hover:bg-slate-800 hover:text-slate-800 dark:hover:text-slate-200"
+                >
+                  合为 1 章
+                </button>
+              )}
+              {isDirty && (
+                <button
+                  type="button"
+                  onClick={handleReset}
+                  className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-slate-500 hover:bg-slate-200/70 dark:hover:bg-slate-800"
+                >
+                  <RotateCcw className="h-3 w-3" />
+                  撤销修改
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Row B: Sort & Split by Added Time */}
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200/60 dark:border-slate-800/80">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1 font-medium text-slate-600 dark:text-slate-300">
+                <Clock className="h-3.5 w-3.5 text-indigo-500" />
+                按添加时间切分：
+              </span>
+
+              <div className="inline-flex rounded-lg bg-slate-200/70 dark:bg-slate-800 p-0.5">
+                <button
+                  type="button"
+                  onClick={() => setTimeDir('asc')}
+                  className={`rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                    timeDir === 'asc'
+                      ? 'bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-300 shadow-sm'
+                      : 'text-slate-500 dark:text-slate-400'
+                  }`}
+                >
+                  从早到晚
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTimeDir('desc')}
+                  className={`rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                    timeDir === 'desc'
+                      ? 'bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-300 shadow-sm'
+                      : 'text-slate-500 dark:text-slate-400'
+                  }`}
+                >
+                  从晚到早
+                </button>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
               <button
                 type="button"
-                onClick={handleApplyChapterCount}
-                className="rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-2.5 py-1 font-medium text-slate-700 dark:text-slate-200 hover:border-indigo-400 hover:text-indigo-600 dark:hover:text-indigo-300 transition-colors"
+                onClick={handleSplitByAddedDate}
+                className="inline-flex items-center gap-1 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-2.5 py-1 font-medium text-slate-700 dark:text-slate-200 hover:border-indigo-400 hover:text-indigo-600 dark:hover:text-indigo-300 transition-colors"
+                title="按添加时间排序，并将同一天添加的词条归为一章"
               >
-                拆为 {Math.max(1, Math.min(draftWords.length || 1, Math.round(countInput || 1)))} 章
+                <Calendar className="h-3.5 w-3.5 text-indigo-500" />
+                按天切分
+              </button>
+
+              <button
+                type="button"
+                onClick={handleSplitByAddedBatch}
+                className="inline-flex items-center gap-1 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-2.5 py-1 font-medium text-slate-700 dark:text-slate-200 hover:border-indigo-400 hover:text-indigo-600 dark:hover:text-indigo-300 transition-colors"
+                title="按添加时间排序，并将每次导入/追加批次（间隔 ≥ 5 分钟）自动拆为一章"
+              >
+                <Clock className="h-3.5 w-3.5 text-violet-500" />
+                按批次切分
+              </button>
+
+              <button
+                type="button"
+                onClick={handleSortByTimeAndSplitSize}
+                className="inline-flex items-center gap-1 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-2.5 py-1 font-medium text-slate-700 dark:text-slate-200 hover:border-indigo-400 hover:text-indigo-600 dark:hover:text-indigo-300 transition-colors"
+                title={`按添加时间排序后，再按每章 ${sizeInput} 词均匀切分`}
+              >
+                <ArrowUpDown className="h-3.5 w-3.5 text-emerald-500" />
+                时间排序+均分
               </button>
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5">
-            {totalChapters > 1 && (
-              <button
-                type="button"
-                onClick={() => {
-                  setUsedFixedSize(null);
-                  setDraftWords((prev) => splitIntoChapterCount(prev, 1));
-                }}
-                className="rounded-lg px-2 py-1 text-slate-500 hover:bg-slate-200/70 dark:hover:bg-slate-800 hover:text-slate-800 dark:hover:text-slate-200"
-              >
-                合为 1 章
-              </button>
-            )}
-            {isDirty && (
-              <button
-                type="button"
-                onClick={handleReset}
-                className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-slate-500 hover:bg-slate-200/70 dark:hover:bg-slate-800"
-              >
-                <RotateCcw className="h-3 w-3" />
-                撤销修改
-              </button>
-            )}
-          </div>
+          {actionHint && (
+            <div className="rounded-lg bg-indigo-50/80 dark:bg-indigo-950/40 border border-indigo-200/60 dark:border-indigo-800/50 px-3 py-1.5 text-[11px] text-indigo-700 dark:text-indigo-300">
+              {actionHint}
+            </div>
+          )}
         </div>
 
         {/* Live Chapter Overview Pills */}
@@ -284,6 +427,13 @@ export const ManageChaptersModal: React.FC<Props> = ({ book, onClose, onSaved })
                       </div>
 
                       <div className="flex items-center gap-1.5 shrink-0">
+                        <span
+                          className="hidden sm:inline font-mono text-[10px] text-slate-400/80"
+                          title="词条添加时间"
+                        >
+                          {formatShortAddedTime(word.createdAt ?? book.createdAt)}
+                        </span>
+
                         {idxInChapter > 0 && (
                           <button
                             type="button"
@@ -321,7 +471,7 @@ export const ManageChaptersModal: React.FC<Props> = ({ book, onClose, onSaved })
         {/* Footer */}
         <div className="flex items-center justify-between border-t border-slate-100 dark:border-slate-800 bg-white dark:bg-slate-900 px-5 py-3.5">
           <span className="text-xs text-slate-400">
-            {isDirty ? '分章已调整，点击右侧保存生效' : '提示：可自由切分、合并或单独调整词条所属章节'}
+            {isDirty ? '分章已调整，点击右侧保存生效' : '提示：可按添加时间切分，或自由合并、微调词条所属章节'}
           </span>
 
           <div className="flex items-center gap-2">

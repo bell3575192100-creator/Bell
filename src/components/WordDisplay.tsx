@@ -9,6 +9,8 @@ interface Props {
   shakeKey: number;
   dictationEnabled: boolean;
   dictationHintLevel: DictationHintLevel;
+  firstLetterHint?: boolean;
+  isCompleted?: boolean;
   peeking: boolean;
 }
 
@@ -19,6 +21,8 @@ export const WordDisplay: React.FC<Props> = ({
   shakeKey,
   dictationEnabled,
   dictationHintLevel,
+  firstLetterHint = false,
+  isCompleted = false,
   peeking,
 }) => {
   const len = target.length;
@@ -101,10 +105,19 @@ export const WordDisplay: React.FC<Props> = ({
               const visible =
                 !dictationEnabled ||
                 peeking ||
-                isCharVisibleInDictation(target, idx, typed.length, dictationHintLevel);
+                isCompleted ||
+                isCharVisibleInDictation(
+                  target,
+                  idx,
+                  typed.length,
+                  dictationHintLevel,
+                  firstLetterHint,
+                );
 
               let colorClass = 'text-slate-300 dark:text-slate-700';
-              if (isTyped) {
+              if (isCompleted) {
+                colorClass = 'text-emerald-600 dark:text-emerald-400';
+              } else if (isTyped) {
                 colorClass = 'text-indigo-600 dark:text-indigo-400';
               } else if (isCursor && hasError) {
                 colorClass = 'text-rose-500 dark:text-rose-400';

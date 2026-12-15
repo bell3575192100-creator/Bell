@@ -108,13 +108,14 @@ export function isCharVisibleInDictation(
   index: number,
   typedLength: number,
   hintLevel: DictationHintLevel,
+  firstLetterHint = false,
 ): boolean {
   // Always reveal already-typed correct characters
   if (index < typedLength) return true;
   // Always reveal spaces, hyphens, apostrophes as structural cues
   const ch = target[index];
   if (ch === ' ' || ch === '-' || ch === "'") return true;
-  if (hintLevel === 'first-letter') {
+  if (firstLetterHint || hintLevel === 'first-letter') {
     // Reveal the very first character and the first letter after each space
     if (index === 0 || target[index - 1] === ' ') return true;
   }

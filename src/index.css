@@ -6,11 +6,16 @@
   html {
     font-family: Inter, -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB',
       'Microsoft YaHei', sans-serif;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    -webkit-text-size-adjust: 100%;
   }
 
   body {
     min-height: 100vh;
+    min-height: 100dvh;
     transition: background-color 0.2s ease, color 0.2s ease;
+    -webkit-tap-highlight-color: transparent;
   }
 }
 
@@ -33,6 +38,15 @@
   background-color: rgba(148, 163, 184, 0.62);
 }
 
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
 .kbd-pill {
-  @apply inline-flex items-center justify-center rounded border border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 font-mono text-[11px] font-medium text-slate-600 dark:text-slate-300 shadow-[0_1px_0_rgba(0,0,0,0.08)];
+  @apply inline-flex items-center justify-center whitespace-nowrap rounded-md border border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 font-mono text-[11px] font-medium leading-none text-slate-600 dark:text-slate-300 shadow-[0_1px_0_rgba(0,0,0,0.08)];
 }

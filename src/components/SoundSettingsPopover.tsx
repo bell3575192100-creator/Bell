@@ -185,15 +185,9 @@ export const SoundSettingsPopover: React.FC<Props> = ({ onClose }) => {
               className="h-4 w-4 rounded accent-indigo-600"
             />
           </label>
-          <label className="flex items-center justify-between text-xs text-slate-600 dark:text-slate-300 cursor-pointer">
-            <span>拼写完成后再次朗读</span>
-            <input
-              type="checkbox"
-              checked={autoPronounceOnComplete}
-              onChange={(e) => setAutoPronounceOnComplete(e.target.checked)}
-              className="h-4 w-4 rounded accent-indigo-600"
-            />
-          </label>
+          <p className="text-[11px] text-slate-400 dark:text-slate-500">
+            拼写完成后会自动完整展示并再读一遍（停留 2 秒，若音频超过 2 秒则按音频实际时长停留）
+          </p>
           </div>
         </div>
 

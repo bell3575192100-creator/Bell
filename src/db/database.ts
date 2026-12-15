@@ -1,5 +1,9 @@
 import Dexie, { type Table } from 'dexie';
-import { compactChapterIndices, countChaptersFromWords } from '@/services/chapterManager';
+import {
+  compactChapterIndices,
+  countChaptersFromWords,
+  sortWordsByChapterAndOrder,
+} from '@/services/chapterManager';
 import type {
   DailyLog,
   MistakeRecord,
@@ -202,6 +206,8 @@ export async function ensureStarterBook(): Promise<string | null> {
       id: generateId('w'),
       bookId: STARTER_BOOK_ID,
       chapterIndex: Math.floor(idx / book.chapterSize),
+      orderIndex: idx,
+      createdAt: now,
     }));
 
     await db.transaction('rw', db.books, db.words, async () => {
@@ -246,6 +252,8 @@ export async function createWordBookWithEntries(
     id: generateId('w'),
     bookId,
     chapterIndex: Math.floor(idx / chapterSize),
+    orderIndex: idx,
+    createdAt: now,
   }));
 
   const book: WordBook = {
@@ -280,9 +288,15 @@ export async function appendEntriesToBook(
   const existing = await db.words.where('bookId').equals(bookId).toArray();
   const existingKeys = new Set(existing.map((w) => normalizeWordKey(w.word)));
 
+  const now = Date.now();
   const toAdd: WordEntry[] = [];
   let skipped = 0;
   let nextIdx = existing.length;
+  let nextOrderIndex =
+    existing.reduce(
+      (max, w, i) => Math.max(max, w.orderIndex !== undefined ? w.orderIndex : i),
+      -1,
+    ) + 1;
   const maxExistingChapter =
     existing.length > 0 ? Math.max(...existing.map((w) => w.chapterIndex)) : 0;
   let customTargetChapter = maxExistingChapter;
@@ -315,7 +329,10 @@ export async function appendEntriesToBook(
       bookId,
       word: cleanWord,
       chapterIndex: targetChapter,
+      orderIndex: nextOrderIndex,
+      createdAt: now,
     });
+    nextOrderIndex++;
     nextIdx++;
   }
 
@@ -351,12 +368,13 @@ export async function reindexBookChapters(bookId: string, newChapterSize?: numbe
     ? Math.max(5, Math.min(200, Math.round(newChapterSize)))
     : book.chapterSize;
 
-  const words = await db.words.where('bookId').equals(bookId).toArray();
-  words.sort((a, b) => a.chapterIndex - b.chapterIndex || a.id.localeCompare(b.id));
+  const rawWords = await db.words.where('bookId').equals(bookId).toArray();
+  const words = sortWordsByChapterAndOrder(rawWords);
 
   const updated = words.map((w, idx) => ({
     ...w,
     chapterIndex: Math.floor(idx / chapterSize),
+    orderIndex: w.orderIndex ?? idx,
   }));
 
   await db.transaction('rw', db.books, db.words, async () => {
@@ -374,9 +392,12 @@ export async function reindexBookChapters(bookId: string, newChapterSize?: numbe
 export async function saveManualChapters(
   bookId: string,
   words: WordEntry[],
-  options: { customChapters?: boolean; chapterSize?: number } = {},
+  options: { customChapters?: boolean; chapterSize?: number; persistOrder?: boolean } = {},
 ): Promise<{ chapterCount: number }> {
-  const compacted = compactChapterIndices(words);
+  const prepared = options.persistOrder
+    ? words.map((w, idx) => ({ ...w, orderIndex: idx }))
+    : words;
+  const compacted = compactChapterIndices(prepared);
   const chapterCount = countChaptersFromWords(compacted);
   const patch: Partial<WordBook> = {
     chapterCount,

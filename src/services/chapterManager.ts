@@ -6,31 +6,59 @@ export interface ChapterGroup {
 }
 
 /**
- * Sort words cleanly by chapterIndex (preserving relative order within each chapter)
+ * Compare two WordEntry items by their original entry/import order (`orderIndex`),
+ * falling back to `id` only for legacy records created before `orderIndex` existed.
+ */
+export function compareWordEntryOrder(a: WordEntry, b: WordEntry): number {
+  const oa = a.orderIndex ?? Number.MAX_SAFE_INTEGER;
+  const ob = b.orderIndex ?? Number.MAX_SAFE_INTEGER;
+  if (oa !== ob) return oa - ob;
+  return a.id.localeCompare(b.id);
+}
+
+/**
+ * Sort words by chapterIndex first, then strictly by entry order (`orderIndex`).
+ */
+export function sortWordsByChapterAndOrder(words: WordEntry[]): WordEntry[] {
+  return [...words].sort(
+    (a, b) => a.chapterIndex - b.chapterIndex || compareWordEntryOrder(a, b),
+  );
+}
+
+/**
+ * Sort words purely by original entry/import order (`orderIndex`).
+ */
+export function sortWordsByEntryOrder(words: WordEntry[]): WordEntry[] {
+  return [...words].sort(compareWordEntryOrder);
+}
+
+/**
+ * Sort words cleanly by chapterIndex and entry order (`orderIndex`),
  * and compact chapter indices to be contiguous 0, 1, 2, ... without empty gaps.
  */
 export function compactChapterIndices(words: WordEntry[]): WordEntry[] {
   if (words.length === 0) return [];
-  const indexed = words.map((w, origIdx) => ({ w, origIdx }));
-  indexed.sort((a, b) => a.w.chapterIndex - b.w.chapterIndex || a.origIdx - b.origIdx);
+  const sorted = sortWordsByChapterAndOrder(words);
 
-  const uniqueChapters = Array.from(new Set(indexed.map((x) => x.w.chapterIndex)));
+  const uniqueChapters = Array.from(new Set(sorted.map((w) => w.chapterIndex)));
   const remap = new Map<number, number>();
   uniqueChapters.forEach((oldIdx, newIdx) => remap.set(oldIdx, newIdx));
 
-  return indexed.map(({ w }) => ({
+  return sorted.map((w) => ({
     ...w,
     chapterIndex: remap.get(w.chapterIndex) ?? 0,
   }));
 }
 
 /**
- * Group a list of words into ordered ChapterGroups (0..N-1).
+ * Group a list of words into ordered ChapterGroups (0..N-1),
+ * preserving entry order within each chapter.
  */
 export function groupWordsByChapter(words: WordEntry[]): ChapterGroup[] {
   if (words.length === 0) return [];
+  const sorted = sortWordsByChapterAndOrder(words);
   const map = new Map<number, WordEntry[]>();
-  for (const w of words) {
+  for (const w of sorted) {
     const arr = map.get(w.chapterIndex);
     if (arr) arr.push(w);
     else map.set(w.chapterIndex, [w]);
@@ -103,31 +131,35 @@ export function moveWordToChapter(
 }
 
 /**
- * Auto-split words evenly by fixed size per chapter (e.g. 15 words/chapter).
+ * Auto-split words evenly by fixed size per chapter (e.g. 15 words/chapter),
+ * strictly preserving original entry order.
  */
 export function splitByFixedSize(words: WordEntry[], sizePerChapter: number): WordEntry[] {
   const size = Math.max(1, Math.min(200, Math.round(sizePerChapter)));
-  return words.map((w, idx) => ({
+  const ordered = sortWordsByEntryOrder(words);
+  return ordered.map((w, idx) => ({
     ...w,
     chapterIndex: Math.floor(idx / size),
   }));
 }
 
 /**
- * Auto-split words evenly into `numChapters` balanced chapters.
+ * Auto-split words evenly into `numChapters` balanced chapters,
+ * strictly preserving original entry order.
  */
 export function splitIntoChapterCount(words: WordEntry[], numChapters: number): WordEntry[] {
   if (words.length === 0) return [];
-  const count = Math.max(1, Math.min(words.length, Math.round(numChapters)));
-  const baseSize = Math.floor(words.length / count);
-  const remainder = words.length % count;
+  const ordered = sortWordsByEntryOrder(words);
+  const count = Math.max(1, Math.min(ordered.length, Math.round(numChapters)));
+  const baseSize = Math.floor(ordered.length / count);
+  const remainder = ordered.length % count;
 
   const result: WordEntry[] = [];
   let cursor = 0;
   for (let ch = 0; ch < count; ch++) {
     const chSize = baseSize + (ch < remainder ? 1 : 0);
     for (let i = 0; i < chSize; i++) {
-      result.push({ ...words[cursor], chapterIndex: ch });
+      result.push({ ...ordered[cursor], chapterIndex: ch });
       cursor++;
     }
   }
@@ -144,4 +176,84 @@ export function countChaptersFromWords(words: Pick<WordEntry, 'chapterIndex'>[])
     if (w.chapterIndex > maxIdx) maxIdx = w.chapterIndex;
   }
   return maxIdx + 1;
+}
+
+export type TimeSortDirection = 'asc' | 'desc';
+
+function formatDayKey(ts: number): string {
+  const d = new Date(ts);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+/**
+ * Sort words by their added timestamp (`createdAt`, falling back to `fallbackTimestamp`).
+ * Within the same timestamp batch, strictly preserves original entry order (`orderIndex`).
+ * Reassigns sequential `orderIndex` so subsequent chapter grouping maintains the chosen time order.
+ */
+export function sortWordsByAddedTime(
+  words: WordEntry[],
+  direction: TimeSortDirection = 'asc',
+  fallbackTimestamp = 0,
+): WordEntry[] {
+  const sorted = [...words].sort((a, b) => {
+    const ta = a.createdAt ?? fallbackTimestamp;
+    const tb = b.createdAt ?? fallbackTimestamp;
+    if (ta !== tb) {
+      return direction === 'asc' ? ta - tb : tb - ta;
+    }
+    return compareWordEntryOrder(a, b);
+  });
+  return sorted.map((w, idx) => ({ ...w, orderIndex: idx }));
+}
+
+/**
+ * Sort words by added time and automatically split chapters by local calendar day (YYYY-MM-DD).
+ */
+export function splitChaptersByAddedDate(
+  words: WordEntry[],
+  direction: TimeSortDirection = 'asc',
+  fallbackTimestamp = 0,
+): WordEntry[] {
+  if (words.length === 0) return [];
+  const sorted = sortWordsByAddedTime(words, direction, fallbackTimestamp);
+  let chapterIdx = -1;
+  let prevDayKey = '';
+
+  return sorted.map((w) => {
+    const dayKey = formatDayKey(w.createdAt ?? fallbackTimestamp);
+    if (dayKey !== prevDayKey) {
+      chapterIdx++;
+      prevDayKey = dayKey;
+    }
+    return { ...w, chapterIndex: chapterIdx };
+  });
+}
+
+/**
+ * Sort words by added time and automatically split chapters by import/append batch
+ * (any gap >= `gapMinutes` minutes between consecutive words starts a new chapter).
+ */
+export function splitChaptersByAddedBatch(
+  words: WordEntry[],
+  direction: TimeSortDirection = 'asc',
+  fallbackTimestamp = 0,
+  gapMinutes = 5,
+): WordEntry[] {
+  if (words.length === 0) return [];
+  const sorted = sortWordsByAddedTime(words, direction, fallbackTimestamp);
+  const gapMs = Math.max(1, gapMinutes) * 60 * 1000;
+  let chapterIdx = 0;
+  let prevTs = sorted[0].createdAt ?? fallbackTimestamp;
+
+  return sorted.map((w, idx) => {
+    const ts = w.createdAt ?? fallbackTimestamp;
+    if (idx > 0 && Math.abs(ts - prevTs) >= gapMs) {
+      chapterIdx++;
+    }
+    prevTs = ts;
+    return { ...w, chapterIndex: chapterIdx };
+  });
 }

@@ -49,9 +49,9 @@ export const App: React.FC = () => {
   }, []);
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 flex flex-col">
+    <div className="min-h-screen min-h-[100dvh] bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 flex flex-col">
       <TopNav />
-      <div className="flex-1">
+      <div className="flex-1 flex flex-col">
         {!ready ? (
           <div className="flex h-64 items-center justify-center text-sm text-slate-400">
             正在初始化本地词库...

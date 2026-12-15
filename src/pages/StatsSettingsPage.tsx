@@ -388,7 +388,7 @@ export const StatsSettingsPage: React.FC = () => {
           <div className="flex items-center gap-2">
             <Database className="h-4 w-4 text-emerald-500" />
             <h2 className="text-sm font-bold text-slate-900 dark:text-white">
-              内置离线词典索引引擎 (v1.1.2)
+              内置离线词典索引引擎 (v1.2.0)
             </h2>
           </div>
 

@@ -23,6 +23,8 @@ export interface WordEntry {
   id: string;
   bookId: string;
   chapterIndex: number;
+  orderIndex?: number;
+  createdAt?: number;
   word: string;
   entryType: EntryType;
   ukphone: string;
@@ -102,6 +104,7 @@ export interface AppSettings {
   errorBehavior: ErrorBehavior;
   dictationEnabled: boolean;
   dictationHintLevel: DictationHintLevel;
+  firstLetterHint: boolean;
   dictationShuffle: boolean;
   showTranslation: boolean;
   showSentences: boolean;

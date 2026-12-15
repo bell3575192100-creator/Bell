@@ -12,7 +12,7 @@ export async function buildBackupPayload(settings: AppSettings): Promise<BackupP
 
   return {
     app: 'TypeQwerty',
-    version: '1.1.2',
+    version: '1.2.0',
     exportedAt: new Date().toISOString(),
     settings,
     data: {

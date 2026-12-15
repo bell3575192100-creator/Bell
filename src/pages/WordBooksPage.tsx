@@ -47,6 +47,7 @@ import {
   markWordAsMastered,
 } from '@/services/srsScheduler';
 import { ManageChaptersModal } from '@/components/ManageChaptersModal';
+import { sortWordsByChapterAndOrder } from '@/services/chapterManager';
 import type {
   DictManifest,
   EntryType,
@@ -1125,14 +1126,14 @@ const BookWordsModal: React.FC<{
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return words
-      .filter(
+    return sortWordsByChapterAndOrder(
+      words.filter(
         (w) =>
           !q ||
           w.word.toLowerCase().includes(q) ||
           w.trans.some((t) => t.toLowerCase().includes(q)),
-      )
-      .sort((a, b) => a.chapterIndex - b.chapterIndex);
+      ),
+    );
   }, [words, query]);
 
   const handleSaveWord = async () => {
