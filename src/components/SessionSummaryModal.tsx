@@ -20,6 +20,7 @@ export interface SessionResultSummary {
   accuracy: number;
   durationMs: number;
   mistakeWords: WordEntry[];
+  peekedWordIds?: string[];
   graduatedCount: number;
   canEnterDictation: boolean;
   hasNextChapter: boolean;
@@ -141,40 +142,48 @@ export const SessionSummaryModal: React.FC<Props> = ({
               </span>
             </div>
             <div className="max-h-40 overflow-y-auto space-y-1.5 rounded-2xl border border-slate-200 dark:border-slate-800 p-2.5 bg-slate-50/70 dark:bg-slate-950/50">
-              {summary.mistakeWords.map((w) => (
-                <div
-                  key={w.id}
-                  className="flex items-center justify-between gap-2 rounded-xl bg-white dark:bg-slate-900 px-3 py-2 text-xs border border-slate-100 dark:border-slate-800"
-                >
-                  <div className="min-w-0 flex-1 flex items-baseline gap-2">
-                    <span className="font-mono font-semibold text-rose-600 dark:text-rose-400 shrink-0">
-                      {w.word}
-                    </span>
-                    <span className="text-slate-500 dark:text-slate-400 truncate">
-                      {w.trans[0] || ''}
-                    </span>
+              {summary.mistakeWords.map((w) => {
+                const wasPeeked = summary.peekedWordIds?.includes(w.id) ?? false;
+                return (
+                  <div
+                    key={w.id}
+                    className="flex items-center justify-between gap-2 rounded-xl bg-white dark:bg-slate-900 px-3 py-2 text-xs border border-slate-100 dark:border-slate-800"
+                  >
+                    <div className="min-w-0 flex-1 flex items-center gap-2">
+                      <span className="font-mono font-semibold text-rose-600 dark:text-rose-400 shrink-0">
+                        {w.word}
+                      </span>
+                      {wasPeeked && (
+                        <span className="shrink-0 rounded-full bg-violet-100 dark:bg-violet-950/70 px-1.5 py-0.5 text-[10px] font-medium text-violet-700 dark:text-violet-300">
+                          偷看
+                        </span>
+                      )}
+                      <span className="text-slate-500 dark:text-slate-400 truncate">
+                        {w.trans[0] || ''}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-0.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => void speechManager.speak(w.word, { accent })}
+                        className="rounded-lg p-1 text-slate-400 hover:text-indigo-500 hover:bg-indigo-50 dark:hover:bg-indigo-950/50"
+                        title="发音"
+                      >
+                        <Volume2 className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onRemoveMistake(w)}
+                        className="rounded-lg p-1 text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/50"
+                        title="删除词条（同步移出错题本）"
+                        aria-label={`删除错词 ${w.word}`}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
                   </div>
-                  <div className="flex items-center gap-0.5 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => void speechManager.speak(w.word, { accent })}
-                      className="rounded-lg p-1 text-slate-400 hover:text-indigo-500 hover:bg-indigo-50 dark:hover:bg-indigo-950/50"
-                      title="发音"
-                    >
-                      <Volume2 className="h-3.5 w-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onRemoveMistake(w)}
-                      className="rounded-lg p-1 text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/50"
-                      title="删除词条（同步移出错题本）"
-                      aria-label={`删除错词 ${w.word}`}
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </div>
         ) : (

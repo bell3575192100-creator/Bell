@@ -33,6 +33,7 @@ import {
 import { soundManager } from '@/services/soundManager';
 import { speechManager } from '@/services/speechManager';
 import {
+  didWordFailAttempt,
   isWordPracticed,
   recordWordOutcome,
   undoMistakeAndAdvanceProgress,
@@ -170,6 +171,7 @@ export const TypingPage: React.FC = () => {
   const [typingState, setTypingState] = useState<TypingState>(() => createInitialTypingState(''));
   const [shakeKey, setShakeKey] = useState(0);
   const [peeking, setPeeking] = useState(false);
+  const [currentWordPeeked, setCurrentWordPeeked] = useState(false);
   const [eavesdropping, setEavesdropping] = useState(false);
   const [wordCompleted, setWordCompleted] = useState(false);
 
@@ -180,6 +182,7 @@ export const TypingPage: React.FC = () => {
   const [totalKeystrokes, setTotalKeystrokes] = useState(0);
   const [errorKeystrokes, setErrorKeystrokes] = useState(0);
   const [mistakeMap, setMistakeMap] = useState<Record<string, WordEntry>>({});
+  const [peekedWordIds, setPeekedWordIds] = useState<string[]>([]);
   const [graduatedCount, setGraduatedCount] = useState(0);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [summary, setSummary] = useState<SessionResultSummary | null>(null);
@@ -192,6 +195,7 @@ export const TypingPage: React.FC = () => {
   const eavesdropTimerRef = useRef<number | null>(null);
   const eavesdroppingRef = useRef(false);
   const wordUsedPeekRef = useRef(false);
+  const peekBeforeCurrentAltRef = useRef(false);
   const transitioningRef = useRef(false);
 
   const effectiveFirstLetterHint = firstLetterHint || dictationHintLevel === 'first-letter';
@@ -291,10 +295,13 @@ export const TypingPage: React.FC = () => {
     setTotalKeystrokes(0);
     setErrorKeystrokes(0);
     setMistakeMap({});
+    setPeekedWordIds([]);
     setGraduatedCount(0);
     setSummary(null);
     setPeeking(false);
+    setCurrentWordPeeked(false);
     wordUsedPeekRef.current = false;
+    peekBeforeCurrentAltRef.current = false;
     transitioningRef.current = false;
   }, [
     practiceQueue,
@@ -345,7 +352,13 @@ export const TypingPage: React.FC = () => {
   ]);
 
   const finishSession = useCallback(
-    async (finalMistakes: Record<string, WordEntry>, finalGraduated: number, finalCorrectChars: number, finalTotalKeys: number) => {
+    async (
+      finalMistakes: Record<string, WordEntry>,
+      finalPeekedIds: string[],
+      finalGraduated: number,
+      finalCorrectChars: number,
+      finalTotalKeys: number,
+    ) => {
       const finalDuration = startedAt ? Math.max(1000, Date.now() - startedAt) : 1000;
       const finalWpm = calculateWpm(finalCorrectChars, finalDuration);
       const finalAccuracy = calculateAccuracy(finalCorrectChars, finalTotalKeys);
@@ -377,6 +390,7 @@ export const TypingPage: React.FC = () => {
         accuracy: finalAccuracy,
         durationMs: finalDuration,
         mistakeWords: mistakeList,
+        peekedWordIds: finalPeekedIds,
         graduatedCount: finalGraduated,
         canEnterDictation: !dictationEnabled && sessionWords.length > 0,
         hasNextChapter: !practiceQueue && !isUnpracticedMode && safeChapterIdx + 1 < totalChapters,
@@ -425,16 +439,22 @@ export const TypingPage: React.FC = () => {
         rate: speechRate,
       });
 
+      const usedPeek = wordUsedPeekRef.current;
+      const effectiveHadError = didWordFailAttempt(hadError, usedPeek);
+      if (usedPeek && !hadError) {
+        setErrorKeystrokes((c) => c + 1);
+      }
+
       let nextGraduated = graduatedCount;
       try {
         const res = await recordWordOutcome({
           word: completedEntry.word,
           bookId: completedEntry.bookId,
-          hadError,
+          hadError: effectiveHadError,
           wrongInput,
           graduateStreak: mistakeGraduateStreak,
           isDictation: dictationEnabled,
-          usedPeek: wordUsedPeekRef.current,
+          usedPeek,
         });
         if (res.graduatedFromMistakes) {
           nextGraduated += 1;
@@ -445,11 +465,19 @@ export const TypingPage: React.FC = () => {
         // Non-blocking storage error
       }
 
-      const nextMistakes = hadError
+      const nextMistakes = effectiveHadError
         ? { ...mistakeMap, [completedEntry.id]: completedEntry }
         : mistakeMap;
-      if (hadError) {
+      if (effectiveHadError) {
         setMistakeMap(nextMistakes);
+      }
+
+      const nextPeekedIds =
+        usedPeek && !peekedWordIds.includes(completedEntry.id)
+          ? [...peekedWordIds, completedEntry.id]
+          : peekedWordIds;
+      if (usedPeek && nextPeekedIds !== peekedWordIds) {
+        setPeekedWordIds(nextPeekedIds);
       }
 
       const nextIndex = currentIdx + 1;
@@ -459,12 +487,20 @@ export const TypingPage: React.FC = () => {
         speechManager.stop();
         setWordCompleted(false);
         if (nextIndex >= sessionWords.length) {
-          void finishSession(nextMistakes, nextGraduated, nextCorrectChars, nextTotalKeys);
+          void finishSession(
+            nextMistakes,
+            nextPeekedIds,
+            nextGraduated,
+            nextCorrectChars,
+            nextTotalKeys,
+          );
         } else {
           setCurrentIdx(nextIndex);
           setTypingState(createInitialTypingState(sessionWords[nextIndex].word));
           setPeeking(false);
+          setCurrentWordPeeked(false);
           wordUsedPeekRef.current = false;
+          peekBeforeCurrentAltRef.current = false;
         }
         transitioningRef.current = false;
       };
@@ -480,6 +516,7 @@ export const TypingPage: React.FC = () => {
       graduatedCount,
       mistakeGraduateStreak,
       mistakeMap,
+      peekedWordIds,
       dictationEnabled,
       pronunciationEnabled,
       accent,
@@ -499,14 +536,46 @@ export const TypingPage: React.FC = () => {
       return;
     }
     if (transitioningRef.current) return;
+
+    const usedPeek = wordUsedPeekRef.current;
+    const nextMistakes = usedPeek
+      ? { ...mistakeMap, [currentWord.id]: currentWord }
+      : mistakeMap;
+    const nextPeekedIds =
+      usedPeek && !peekedWordIds.includes(currentWord.id)
+        ? [...peekedWordIds, currentWord.id]
+        : peekedWordIds;
+
+    if (usedPeek) {
+      setMistakeMap(nextMistakes);
+      if (nextPeekedIds !== peekedWordIds) {
+        setPeekedWordIds(nextPeekedIds);
+      }
+      if (!typingState.wordHadError) {
+        setErrorKeystrokes((c) => c + 1);
+      }
+      void recordWordOutcome({
+        word: currentWord.word,
+        bookId: currentWord.bookId,
+        hadError: true,
+        graduateStreak: mistakeGraduateStreak,
+        isDictation: dictationEnabled,
+        usedPeek: true,
+      }).catch(() => {
+        // Non-blocking storage error
+      });
+    }
+
     const nextIndex = currentIdx + 1;
     if (nextIndex >= sessionWords.length) {
-      void finishSession(mistakeMap, graduatedCount, correctChars, totalKeystrokes);
+      void finishSession(nextMistakes, nextPeekedIds, graduatedCount, correctChars, totalKeystrokes);
     } else {
       setCurrentIdx(nextIndex);
       setTypingState(createInitialTypingState(sessionWords[nextIndex].word));
       setPeeking(false);
+      setCurrentWordPeeked(false);
       wordUsedPeekRef.current = false;
+      peekBeforeCurrentAltRef.current = false;
     }
   }, [
     currentWord,
@@ -515,6 +584,10 @@ export const TypingPage: React.FC = () => {
     sessionWords,
     finishSession,
     mistakeMap,
+    peekedWordIds,
+    typingState.wordHadError,
+    mistakeGraduateStreak,
+    dictationEnabled,
     graduatedCount,
     correctChars,
     totalKeystrokes,
@@ -550,8 +623,12 @@ export const TypingPage: React.FC = () => {
 
       // Hold Alt alone in dictation mode to peek spelling
       if (e.key === 'Alt' && dictationEnabled) {
+        if (!e.repeat) {
+          peekBeforeCurrentAltRef.current = wordUsedPeekRef.current;
+        }
         setPeeking(true);
         wordUsedPeekRef.current = true;
+        setCurrentWordPeeked(true);
         return;
       }
 
@@ -585,6 +662,11 @@ export const TypingPage: React.FC = () => {
       if (e.altKey && (e.code === 'KeyV' || e.key === 'v' || e.key === 'V')) {
         e.preventDefault();
         setPeeking(false);
+        // Do not penalize Option+V / Alt+V translation shortcut as a spelling peek
+        if (!peekBeforeCurrentAltRef.current) {
+          wordUsedPeekRef.current = false;
+          setCurrentWordPeeked(false);
+        }
         setShowTranslation(!showTranslation);
         return;
       }
@@ -1083,19 +1165,27 @@ export const TypingPage: React.FC = () => {
                   onMouseDown={() => {
                     setPeeking(true);
                     wordUsedPeekRef.current = true;
+                    setCurrentWordPeeked(true);
                   }}
                   onMouseUp={() => setPeeking(false)}
                   onMouseLeave={() => setPeeking(false)}
                   onTouchStart={() => {
                     setPeeking(true);
                     wordUsedPeekRef.current = true;
+                    setCurrentWordPeeked(true);
                   }}
                   onTouchEnd={() => setPeeking(false)}
-                  className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs text-violet-600 dark:text-violet-300 hover:bg-violet-50 dark:hover:bg-violet-950/50 transition-colors"
-                  title={shortcuts.peekTip}
+                  className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs transition-colors ${
+                    peeking
+                      ? 'bg-violet-100 text-violet-700 dark:bg-violet-950/80 dark:text-violet-300 ring-1 ring-violet-400/50 font-medium'
+                      : currentWordPeeked
+                        ? 'bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300 font-medium'
+                        : 'text-violet-600 dark:text-violet-300 hover:bg-violet-50 dark:hover:bg-violet-950/50'
+                  }`}
+                  title={`${shortcuts.peekTip}（使用偷看将在结算时计入失误）`}
                 >
                   <Eye className="h-3.5 w-3.5" />
-                  按住偷看
+                  {peeking ? '偷看中...' : currentWordPeeked ? '已偷看（计失误）' : '按住偷看'}
                 </button>
               )}
 
@@ -1288,6 +1378,7 @@ export const TypingPage: React.FC = () => {
                 ? {
                     ...prev,
                     mistakeWords: prev.mistakeWords.filter((item) => item.id !== word.id),
+                    peekedWordIds: prev.peekedWordIds?.filter((id) => id !== word.id),
                   }
                 : null,
             );
@@ -1296,6 +1387,7 @@ export const TypingPage: React.FC = () => {
               delete next[word.id];
               return next;
             });
+            setPeekedWordIds((prev) => prev.filter((id) => id !== word.id));
             void undoMistakeAndAdvanceProgress(word.word, word.bookId, summary.isDictation);
             showToast(`已将「${word.word}」移出本轮错词与错题本`);
           }}

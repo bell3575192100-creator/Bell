@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   computeNextSchedule,
+  didWordFailAttempt,
   getEffectiveMasteryStatus,
   isDueForReview,
   isWordMastered,
@@ -82,5 +83,12 @@ describe('srsScheduler', () => {
     expect(afterErr.easeFactor).toBeLessThan(existing.easeFactor);
     expect(isDueForReview(afterErr, now + 5 * HOUR)).toBe(true);
     expect(isDueForReview(afterErr, now + 2 * HOUR)).toBe(false);
+  });
+
+  it('counts peeked words as failed attempts even without keystroke errors', () => {
+    expect(didWordFailAttempt(false, false)).toBe(false);
+    expect(didWordFailAttempt(true, false)).toBe(true);
+    expect(didWordFailAttempt(false, true)).toBe(true);
+    expect(didWordFailAttempt(true, true)).toBe(true);
   });
 });

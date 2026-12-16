@@ -1,6 +1,6 @@
 # TypeQwerty · 打字记单词
 
-[![Version](https://img.shields.io/badge/version-1.2.1-6366f1.svg)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.2.2-6366f1.svg)](./CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-10b981.svg)](./LICENSE)
 [![React](https://img.shields.io/badge/React-18-61dafb.svg)](https://react.dev/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5-3178c6.svg)](https://www.typescriptlang.org/)
@@ -23,7 +23,7 @@
   - 完整的 **默写模式**：支持全隐藏拼写、首字母提示、纯听写、乱序出题与按住偷看；章节完成后弹窗支持一键进入本章默写，并可在错词列表中直接删除手滑误错的词条（同步移出错题本）。
 - **机械键盘轴体音效 + 双模发音 + 静音「偷听」**
   - 内置 5 套离线合成的机械键盘音效（Cherry MX 青轴 / 茶轴 / 红轴、Topre 静电容、复古打字机）及正确 / 错误 / 通关提示音（`Howler.js` 低延迟播放）。
-  - 单词与短语发音支持美音（US）/ 英音（UK）切换与语速调节：在线优先有道发音，离线或超时无缝降级至浏览器 `Web Speech API`。
+  - 单词与短语发音支持美音（US）/ 英音（UK）切换与语速调节：采用有道真人发音，并通过 Safari 持久复用的 `Audio` 实例优化异步播放稳定性与重播响应速度。
   - 工具栏一键开关单词读音；关闭读音后可按住 **`⌘ Command`**（macOS）或 **`Ctrl`**（Windows）临时 **「偷听」** 当前词条读音，松开即停且防组合快捷键误触。
 - **4 步自定义词书导入向导**
   - 移除臃肿内置考试词库，聚焦个人专属词库（首次打开仅提供 1 组 8 词「快速上手示例词书」）。
@@ -94,7 +94,7 @@ npm run build:sounds
 - **框架**：React 18 + TypeScript + Vite 6
 - **样式与图标**：Tailwind CSS (`darkMode: 'class'`) + Lucide React
 - **状态与存储**：Zustand (`persist`) + Dexie.js (`IndexedDB`)
-- **音频与解析**：Howler.js + Web Speech API + SheetJS (`xlsx` 动态懒加载)
+- **音频与解析**：原生 Web Audio API（物理声学建模机械轴体音效）+ 有道真人发音 + SheetJS (`xlsx` 动态懒加载)
 - **测试**：Vitest + React Testing Library
 
 ```text

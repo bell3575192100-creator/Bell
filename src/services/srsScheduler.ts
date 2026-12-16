@@ -95,9 +95,17 @@ export function computeNextSchedule(
 }
 
 /**
+ * Determine whether a word attempt counts as a mistake:
+ * either a typing error occurred OR the user peeked at the spelling during dictation.
+ */
+export function didWordFailAttempt(hadError: boolean, usedPeek?: boolean): boolean {
+  return hadError || Boolean(usedPeek);
+}
+
+/**
  * Record the completion outcome of a single word/phrase in IndexedDB:
  * - Updates spaced-repetition progress
- * - Adds/updates mistake book on error, or increments streakCorrect & auto-graduates on clean pass
+ * - Adds/updates mistake book on error (including peeked words), or increments streakCorrect & auto-graduates on clean pass
  */
 export async function recordWordOutcome(params: {
   word: string;
@@ -110,12 +118,13 @@ export async function recordWordOutcome(params: {
 }): Promise<{ graduatedFromMistakes: boolean; progress: WordProgress }> {
   const wordKey = normalizeWordKey(params.word);
   const now = Date.now();
+  const effectiveHadError = didWordFailAttempt(params.hadError, params.usedPeek);
 
   const prevProgress = await db.progress.get(wordKey);
   let nextProgress = computeNextSchedule(prevProgress, {
     wordKey,
     bookId: params.bookId,
-    isCorrect: !params.hadError,
+    isCorrect: !effectiveHadError,
     isDictation: params.isDictation,
     usedPeek: params.usedPeek,
     now,
@@ -125,7 +134,7 @@ export async function recordWordOutcome(params: {
 
   await db.transaction('rw', db.progress, db.mistakes, async () => {
     const existingMistake = await db.mistakes.get(wordKey);
-    if (params.hadError) {
+    if (effectiveHadError) {
       const wrongInputs = existingMistake?.wrongInputs ? [...existingMistake.wrongInputs] : [];
       if (params.wrongInput && params.wrongInput.trim()) {
         const cleanWrong = params.wrongInput.trim();

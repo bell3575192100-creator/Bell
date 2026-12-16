@@ -67,7 +67,9 @@ export const SoundSettingsPopover: React.FC<Props> = ({ onClose }) => {
                   onClick={() => {
                     setSoundPack(pack.id);
                     if (pack.id !== 'off') {
-                      soundManager.playKey(pack.id, soundVolume || 0.7);
+                      const vol = soundVolume > 0 ? soundVolume : 0.7;
+                      if (soundVolume <= 0) setSoundVolume(vol);
+                      soundManager.previewPack(pack.id, vol);
                     }
                   }}
                   className={`flex items-start justify-between rounded-xl border px-2.5 py-2 text-left transition-all ${
@@ -114,7 +116,7 @@ export const SoundSettingsPopover: React.FC<Props> = ({ onClose }) => {
         <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
-              单词与短语读音（有道 + 离线兜底）
+              单词与短语读音（有道真人发音）
             </span>
             <button
               type="button"

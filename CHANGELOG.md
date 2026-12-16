@@ -3,6 +3,21 @@
 All notable changes to **TypeQwerty** are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.2.2] - 2026-12-16
+
+### Added
+- **偷看计入失误并支持重练**：在默写模式中，对任意词条使用「偷看」（按住 `Option` / `Alt` 或「按住偷看」按钮）后：
+  - 按钮实时提示「已偷看（计失误）」，且自动隔离 `Option+V` / `Alt+V` 切换释义快捷键避免误判；
+  - 完成或跳过该词时自动计入本轮失误与错题本，并按艾宾浩斯复习计划降级强化；
+  - 结算弹窗「本轮出错词条」中为偷看词条标记紫色 `偷看` 标签，可直接点击「专攻错词」一起重新默写练习。
+
+### Improved
+- **彻底移除不自然的机械合成发音**：移除浏览器自带的 `window.speechSynthesis` 语音回退，只保留有道真人发音（美音 / 英音），并改用 Safari 友好的持久复用 `HTMLAudioElement` 提升播放稳定性与同词秒播体验。
+- **全面重构机械键盘轴体音效**：采用二阶带通共振物理声学建模重新合成全部 5 套机械键盘轴体（青轴、茶轴、红轴、静电容、复古打字机），每套配备 3 个自然微差异采样循环防机械感，并同步精调对/错/完成反馈音。
+
+### Fixed
+- **修复 Safari 下除复古打字机外其余轴体无声的 Bug**：将音效引擎由 Howler.js 重构为原生 Web Audio API（`AudioContext` + 预解码 `AudioBuffer` + 异步安全解锁），彻底解决 Safari 浏览器中轴体按键无声的问题。
+
 ## [1.2.1] - 2026-12-15
 
 ### Added
