@@ -8,6 +8,7 @@ export interface ChapterGroup {
 export interface ChapterState {
   words: WordEntry[];
   lockedChapters: number[];
+  chapterNames: Record<number, string>;
 }
 
 export type TimeSortDirection = 'asc' | 'desc';
@@ -49,13 +50,57 @@ export function normalizeLockedChapters(lockedChapters: number[], validChapters?
 }
 
 /**
- * Compact chapter indices to 0, 1, 2, ... while remapping locked chapter indices cleanly.
+ * Normalize and clean custom chapter names (trim, remove empty entries and invalid indices).
+ */
+export function normalizeChapterNames(
+  chapterNames?: Record<number, string>,
+  validChapters?: Set<number>,
+): Record<number, string> {
+  const result: Record<number, string> = {};
+  if (!chapterNames) return result;
+  for (const [rawKey, rawVal] of Object.entries(chapterNames)) {
+    const idx = Number(rawKey);
+    if (!Number.isInteger(idx) || idx < 0) continue;
+    if (validChapters && !validChapters.has(idx)) continue;
+    const trimmed = typeof rawVal === 'string' ? rawVal.trim() : '';
+    if (trimmed) {
+      result[idx] = trimmed;
+    }
+  }
+  return result;
+}
+
+/**
+ * Full display title for a chapter (e.g. custom name or "Chapter 1").
+ */
+export function getChapterDisplayName(
+  chapterIndex: number,
+  chapterNames?: Record<number, string>,
+): string {
+  const custom = chapterNames?.[chapterIndex]?.trim();
+  return custom || `Chapter ${chapterIndex + 1}`;
+}
+
+/**
+ * Compact display label for a chapter badge/pill (e.g. custom name or "Ch.1").
+ */
+export function getChapterShortLabel(
+  chapterIndex: number,
+  chapterNames?: Record<number, string>,
+): string {
+  const custom = chapterNames?.[chapterIndex]?.trim();
+  return custom || `Ch.${chapterIndex + 1}`;
+}
+
+/**
+ * Compact chapter indices to 0, 1, 2, ... while remapping locked chapter indices and custom chapter names cleanly.
  */
 export function compactChaptersWithLocks(
   words: WordEntry[],
   lockedChapters: number[] = [],
+  chapterNames: Record<number, string> = {},
 ): ChapterState {
-  if (words.length === 0) return { words: [], lockedChapters: [] };
+  if (words.length === 0) return { words: [], lockedChapters: [], chapterNames: {} };
   const sorted = sortWordsByChapterAndOrder(words);
 
   const uniqueChapters = Array.from(new Set(sorted.map((w) => w.chapterIndex)));
@@ -75,9 +120,18 @@ export function compactChaptersWithLocks(
     }
   }
 
+  const nextNames: Record<number, string> = {};
+  for (const [oldIdx, newIdx] of remap.entries()) {
+    const custom = chapterNames[oldIdx]?.trim();
+    if (custom) {
+      nextNames[newIdx] = custom;
+    }
+  }
+
   return {
     words: nextWords,
     lockedChapters: normalizeLockedChapters(nextLocked),
+    chapterNames: nextNames,
   };
 }
 
@@ -116,20 +170,26 @@ export function splitChapterBeforeWordWithLocks(
   words: WordEntry[],
   wordId: string,
   lockedChapters: number[] = [],
+  chapterNames: Record<number, string> = {},
 ): ChapterState {
-  const compacted = compactChaptersWithLocks(words, lockedChapters);
+  const compacted = compactChaptersWithLocks(words, lockedChapters, chapterNames);
   const lockedSet = new Set(compacted.lockedChapters);
   const groups = groupWordsByChapter(compacted.words);
   const result: WordEntry[] = [];
   const nextLocked: number[] = [];
+  const nextNames: Record<number, string> = {};
   let nextChapterIdx = 0;
 
   for (const group of groups) {
     const isLocked = lockedSet.has(group.chapterIndex);
+    const existingName = compacted.chapterNames[group.chapterIndex];
     const splitPos = isLocked ? -1 : group.words.findIndex((w) => w.id === wordId);
     if (splitPos > 0) {
       const firstHalf = group.words.slice(0, splitPos);
       const secondHalf = group.words.slice(splitPos);
+      if (existingName) {
+        nextNames[nextChapterIdx] = existingName;
+      }
       for (const w of firstHalf) {
         result.push({ ...w, chapterIndex: nextChapterIdx });
       }
@@ -142,6 +202,9 @@ export function splitChapterBeforeWordWithLocks(
       if (isLocked) {
         nextLocked.push(nextChapterIdx);
       }
+      if (existingName) {
+        nextNames[nextChapterIdx] = existingName;
+      }
       for (const w of group.words) {
         result.push({ ...w, chapterIndex: nextChapterIdx });
       }
@@ -149,7 +212,11 @@ export function splitChapterBeforeWordWithLocks(
     }
   }
 
-  return { words: result, lockedChapters: normalizeLockedChapters(nextLocked) };
+  return {
+    words: result,
+    lockedChapters: normalizeLockedChapters(nextLocked),
+    chapterNames: nextNames,
+  };
 }
 
 export function splitChapterBeforeWord(words: WordEntry[], wordId: string): WordEntry[] {
@@ -164,16 +231,22 @@ export function mergeChapterWithPreviousWithLocks(
   words: WordEntry[],
   chapterIndex: number,
   lockedChapters: number[] = [],
+  chapterNames: Record<number, string> = {},
 ): ChapterState {
-  const compacted = compactChaptersWithLocks(words, lockedChapters);
+  const compacted = compactChaptersWithLocks(words, lockedChapters, chapterNames);
   const lockedSet = new Set(compacted.lockedChapters);
   if (chapterIndex <= 0 || lockedSet.has(chapterIndex) || lockedSet.has(chapterIndex - 1)) {
     return compacted;
   }
+  const mergedNames: Record<number, string> = { ...compacted.chapterNames };
+  if (!mergedNames[chapterIndex - 1] && mergedNames[chapterIndex]) {
+    mergedNames[chapterIndex - 1] = mergedNames[chapterIndex];
+  }
+  delete mergedNames[chapterIndex];
   const updated = compacted.words.map((w) =>
     w.chapterIndex === chapterIndex ? { ...w, chapterIndex: chapterIndex - 1 } : w,
   );
-  return compactChaptersWithLocks(updated, compacted.lockedChapters);
+  return compactChaptersWithLocks(updated, compacted.lockedChapters, mergedNames);
 }
 
 export function mergeChapterWithPrevious(words: WordEntry[], chapterIndex: number): WordEntry[] {
@@ -189,8 +262,9 @@ export function moveWordToChapterWithLocks(
   wordId: string,
   targetChapterIndex: number,
   lockedChapters: number[] = [],
+  chapterNames: Record<number, string> = {},
 ): ChapterState {
-  const compacted = compactChaptersWithLocks(words, lockedChapters);
+  const compacted = compactChaptersWithLocks(words, lockedChapters, chapterNames);
   const lockedSet = new Set(compacted.lockedChapters);
   const clampedTarget = Math.max(0, Math.round(targetChapterIndex));
   const current = compacted.words.find((w) => w.id === wordId);
@@ -200,7 +274,7 @@ export function moveWordToChapterWithLocks(
   const updated = compacted.words.map((w) =>
     w.id === wordId ? { ...w, chapterIndex: clampedTarget } : w,
   );
-  return compactChaptersWithLocks(updated, compacted.lockedChapters);
+  return compactChaptersWithLocks(updated, compacted.lockedChapters, compacted.chapterNames);
 }
 
 export function moveWordToChapter(
@@ -221,12 +295,14 @@ export function applyTransformPreservingLocked(
   words: WordEntry[],
   lockedChapters: number[],
   transformUnlocked: (unlockedWords: WordEntry[]) => WordEntry[],
+  chapterNames: Record<number, string> = {},
 ): ChapterState {
-  const compacted = compactChaptersWithLocks(words, lockedChapters);
+  const compacted = compactChaptersWithLocks(words, lockedChapters, chapterNames);
   if (compacted.lockedChapters.length === 0) {
     return {
       words: compactChapterIndices(transformUnlocked(compacted.words)),
       lockedChapters: [],
+      chapterNames: {},
     };
   }
 
@@ -234,12 +310,17 @@ export function applyTransformPreservingLocked(
   const groups = groupWordsByChapter(compacted.words);
   const preservedLockedWords: WordEntry[] = [];
   const nextLockedIndices: number[] = [];
+  const nextLockedNames: Record<number, string> = {};
   const unlockedWords: WordEntry[] = [];
 
   let lockedChapterCursor = 0;
   for (const g of groups) {
     if (lockedSet.has(g.chapterIndex)) {
       nextLockedIndices.push(lockedChapterCursor);
+      const customName = compacted.chapterNames[g.chapterIndex];
+      if (customName) {
+        nextLockedNames[lockedChapterCursor] = customName;
+      }
       for (const w of g.words) {
         preservedLockedWords.push({ ...w, chapterIndex: lockedChapterCursor });
       }
@@ -253,6 +334,7 @@ export function applyTransformPreservingLocked(
     return {
       words: preservedLockedWords,
       lockedChapters: nextLockedIndices,
+      chapterNames: nextLockedNames,
     };
   }
 
@@ -268,6 +350,7 @@ export function applyTransformPreservingLocked(
   return {
     words: combined,
     lockedChapters: nextLockedIndices,
+    chapterNames: nextLockedNames,
   };
 }
 
@@ -288,9 +371,13 @@ export function splitByFixedSizeWithLocks(
   words: WordEntry[],
   sizePerChapter: number,
   lockedChapters: number[] = [],
+  chapterNames: Record<number, string> = {},
 ): ChapterState {
-  return applyTransformPreservingLocked(words, lockedChapters, (unlocked) =>
-    splitByFixedSize(unlocked, sizePerChapter),
+  return applyTransformPreservingLocked(
+    words,
+    lockedChapters,
+    (unlocked) => splitByFixedSize(unlocked, sizePerChapter),
+    chapterNames,
   );
 }
 
@@ -321,9 +408,13 @@ export function splitIntoChapterCountWithLocks(
   words: WordEntry[],
   numChapters: number,
   lockedChapters: number[] = [],
+  chapterNames: Record<number, string> = {},
 ): ChapterState {
-  return applyTransformPreservingLocked(words, lockedChapters, (unlocked) =>
-    splitIntoChapterCount(unlocked, numChapters),
+  return applyTransformPreservingLocked(
+    words,
+    lockedChapters,
+    (unlocked) => splitIntoChapterCount(unlocked, numChapters),
+    chapterNames,
   );
 }
 
@@ -396,9 +487,13 @@ export function splitChaptersByAddedDateWithLocks(
   direction: TimeSortDirection = 'asc',
   fallbackTimestamp = 0,
   lockedChapters: number[] = [],
+  chapterNames: Record<number, string> = {},
 ): ChapterState {
-  return applyTransformPreservingLocked(words, lockedChapters, (unlocked) =>
-    splitChaptersByAddedDate(unlocked, direction, fallbackTimestamp),
+  return applyTransformPreservingLocked(
+    words,
+    lockedChapters,
+    (unlocked) => splitChaptersByAddedDate(unlocked, direction, fallbackTimestamp),
+    chapterNames,
   );
 }
 
@@ -434,9 +529,13 @@ export function splitChaptersByAddedBatchWithLocks(
   fallbackTimestamp = 0,
   gapMinutes = 5,
   lockedChapters: number[] = [],
+  chapterNames: Record<number, string> = {},
 ): ChapterState {
-  return applyTransformPreservingLocked(words, lockedChapters, (unlocked) =>
-    splitChaptersByAddedBatch(unlocked, direction, fallbackTimestamp, gapMinutes),
+  return applyTransformPreservingLocked(
+    words,
+    lockedChapters,
+    (unlocked) => splitChaptersByAddedBatch(unlocked, direction, fallbackTimestamp, gapMinutes),
+    chapterNames,
   );
 }
 
@@ -446,9 +545,15 @@ export function sortByAddedTimeAndSplitSizeWithLocks(
   direction: TimeSortDirection = 'asc',
   fallbackTimestamp = 0,
   lockedChapters: number[] = [],
+  chapterNames: Record<number, string> = {},
 ): ChapterState {
-  return applyTransformPreservingLocked(words, lockedChapters, (unlocked) => {
-    const sorted = sortWordsByAddedTime(unlocked, direction, fallbackTimestamp);
-    return splitByFixedSize(sorted, sizePerChapter);
-  });
+  return applyTransformPreservingLocked(
+    words,
+    lockedChapters,
+    (unlocked) => {
+      const sorted = sortWordsByAddedTime(unlocked, direction, fallbackTimestamp);
+      return splitByFixedSize(sorted, sizePerChapter);
+    },
+    chapterNames,
+  );
 }

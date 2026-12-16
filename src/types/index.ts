@@ -15,6 +15,7 @@ export interface WordBook {
   chapterCount?: number;
   customChapters?: boolean;
   lockedChapters?: number[];
+  chapterNames?: Record<number, string>;
   wordCount: number;
   createdAt: number;
   updatedAt: number;
@@ -79,6 +80,7 @@ export type KeyboardSoundPack =
 export type AccentType = 'us' | 'uk';
 export type ErrorBehavior = 'reset' | 'block';
 export type DictationHintLevel = 'hidden' | 'first-letter' | 'audio-only';
+export type LearningMode = 'typing' | 'en-to-zh';
 export type NavTab = 'typing' | 'books' | 'review' | 'mistakes' | 'settings';
 
 export type PracticeMode = 'chapter' | 'review' | 'mistakes';
@@ -89,6 +91,7 @@ export interface ActivePracticeQueue {
   subtitle?: string;
   words: WordEntry[];
   forceDictation?: boolean;
+  learningMode?: LearningMode;
   chainDictationAfter?: boolean;
 }
 
@@ -103,6 +106,7 @@ export interface AppSettings {
   autoPronounceOnComplete: boolean;
   speechRate: number; // 0.7 ~ 1.3
   errorBehavior: ErrorBehavior;
+  learningMode: LearningMode;
   dictationEnabled: boolean;
   dictationHintLevel: DictationHintLevel;
   firstLetterHint: boolean;

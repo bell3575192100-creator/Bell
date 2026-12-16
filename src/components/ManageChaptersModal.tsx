@@ -7,6 +7,7 @@ import {
   GitMerge,
   Layers,
   Lock,
+  Pencil,
   RotateCcw,
   Scissors,
   Unlock,
@@ -15,9 +16,12 @@ import {
 import { db, saveManualChapters } from '@/db/database';
 import {
   compactChaptersWithLocks,
+  getChapterDisplayName,
+  getChapterShortLabel,
   groupWordsByChapter,
   mergeChapterWithPreviousWithLocks,
   moveWordToChapterWithLocks,
+  normalizeChapterNames,
   normalizeLockedChapters,
   sortByAddedTimeAndSplitSizeWithLocks,
   splitByFixedSizeWithLocks,
@@ -49,6 +53,12 @@ export const ManageChaptersModal: React.FC<Props> = ({ book, onClose, onSaved })
   const [initialWords, setInitialWords] = useState<WordEntry[]>([]);
   const [lockedChapters, setLockedChapters] = useState<number[]>(book.lockedChapters ?? []);
   const [initialLocked, setInitialLocked] = useState<number[]>(book.lockedChapters ?? []);
+  const [chapterNames, setChapterNames] = useState<Record<number, string>>(book.chapterNames ?? {});
+  const [initialChapterNames, setInitialChapterNames] = useState<Record<number, string>>(
+    book.chapterNames ?? {},
+  );
+  const [editingChapterIdx, setEditingChapterIdx] = useState<number | null>(null);
+  const [editingNameDraft, setEditingNameDraft] = useState('');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
 
@@ -70,17 +80,23 @@ export const ManageChaptersModal: React.FC<Props> = ({ book, onClose, onSaved })
       .toArray()
       .then((list) => {
         if (!active) return;
-        const compacted = compactChaptersWithLocks(list, book.lockedChapters ?? []);
+        const compacted = compactChaptersWithLocks(
+          list,
+          book.lockedChapters ?? [],
+          book.chapterNames ?? {},
+        );
         setDraftWords(compacted.words);
         setInitialWords(compacted.words);
         setLockedChapters(compacted.lockedChapters);
         setInitialLocked(compacted.lockedChapters);
+        setChapterNames(compacted.chapterNames);
+        setInitialChapterNames(compacted.chapterNames);
         setLoading(false);
       });
     return () => {
       active = false;
     };
-  }, [book.id, book.lockedChapters]);
+  }, [book.id, book.lockedChapters, book.chapterNames]);
 
   const groups = useMemo(() => groupWordsByChapter(draftWords), [draftWords]);
   const totalChapters = groups.length;
@@ -92,18 +108,59 @@ export const ManageChaptersModal: React.FC<Props> = ({ book, onClose, onSaved })
   );
 
   const lockedLabelsText = useMemo(
-    () => lockedChapters.map((idx) => `Ch.${idx + 1}`).join('、'),
-    [lockedChapters],
+    () => lockedChapters.map((idx) => getChapterShortLabel(idx, chapterNames)).join('、'),
+    [lockedChapters, chapterNames],
   );
 
   const isDirty = useMemo(() => {
     if (orderChanged) return true;
     if (lockedChapters.length !== initialLocked.length) return true;
     if (lockedChapters.some((v, i) => v !== initialLocked[i])) return true;
+    const normCurNames = normalizeChapterNames(chapterNames);
+    const normInitNames = normalizeChapterNames(initialChapterNames);
+    const curKeys = Object.keys(normCurNames);
+    const initKeys = Object.keys(normInitNames);
+    if (curKeys.length !== initKeys.length) return true;
+    if (curKeys.some((k) => normCurNames[Number(k)] !== normInitNames[Number(k)])) return true;
     if (draftWords.length !== initialWords.length) return true;
     const initMap = new Map(initialWords.map((w) => [w.id, w.chapterIndex]));
     return draftWords.some((w) => initMap.get(w.id) !== w.chapterIndex);
-  }, [draftWords, initialWords, lockedChapters, initialLocked, orderChanged]);
+  }, [
+    draftWords,
+    initialWords,
+    lockedChapters,
+    initialLocked,
+    chapterNames,
+    initialChapterNames,
+    orderChanged,
+  ]);
+
+  const startEditingChapterName = (chapterIndex: number) => {
+    setEditingChapterIdx(chapterIndex);
+    setEditingNameDraft(chapterNames[chapterIndex] ?? '');
+  };
+
+  const commitEditingChapterName = () => {
+    if (editingChapterIdx === null) return;
+    const targetIdx = editingChapterIdx;
+    const trimmed = editingNameDraft.trim();
+    setChapterNames((prev) => {
+      const next = { ...prev };
+      if (trimmed) {
+        next[targetIdx] = trimmed;
+      } else {
+        delete next[targetIdx];
+      }
+      return next;
+    });
+    setEditingChapterIdx(null);
+    setEditingNameDraft('');
+  };
+
+  const cancelEditingChapterName = () => {
+    setEditingChapterIdx(null);
+    setEditingNameDraft('');
+  };
 
   const toggleLockChapter = (chapterIndex: number) => {
     setActionHint(null);
@@ -144,25 +201,42 @@ export const ManageChaptersModal: React.FC<Props> = ({ book, onClose, onSaved })
   const handleSplitBefore = (wordId: string) => {
     setUsedFixedSize(null);
     setActionHint(null);
-    const res = splitChapterBeforeWordWithLocks(draftWords, wordId, lockedChapters);
+    setEditingChapterIdx(null);
+    const res = splitChapterBeforeWordWithLocks(draftWords, wordId, lockedChapters, chapterNames);
     setDraftWords(res.words);
     setLockedChapters(res.lockedChapters);
+    setChapterNames(res.chapterNames);
   };
 
   const handleMergePrev = (chapterIndex: number) => {
     setUsedFixedSize(null);
     setActionHint(null);
-    const res = mergeChapterWithPreviousWithLocks(draftWords, chapterIndex, lockedChapters);
+    setEditingChapterIdx(null);
+    const res = mergeChapterWithPreviousWithLocks(
+      draftWords,
+      chapterIndex,
+      lockedChapters,
+      chapterNames,
+    );
     setDraftWords(res.words);
     setLockedChapters(res.lockedChapters);
+    setChapterNames(res.chapterNames);
   };
 
   const handleMoveWord = (wordId: string, targetChapter: number) => {
     setUsedFixedSize(null);
     setActionHint(null);
-    const res = moveWordToChapterWithLocks(draftWords, wordId, targetChapter, lockedChapters);
+    setEditingChapterIdx(null);
+    const res = moveWordToChapterWithLocks(
+      draftWords,
+      wordId,
+      targetChapter,
+      lockedChapters,
+      chapterNames,
+    );
     setDraftWords(res.words);
     setLockedChapters(res.lockedChapters);
+    setChapterNames(res.chapterNames);
   };
 
   const handleApplyFixedSize = () => {
@@ -170,9 +244,11 @@ export const ManageChaptersModal: React.FC<Props> = ({ book, onClose, onSaved })
     const size = Math.max(1, Math.min(200, Math.round(sizeInput || 1)));
     setSizeInput(size);
     setUsedFixedSize(lockedChapters.length === 0 ? size : null);
-    const res = splitByFixedSizeWithLocks(draftWords, size, lockedChapters);
+    setEditingChapterIdx(null);
+    const res = splitByFixedSizeWithLocks(draftWords, size, lockedChapters, chapterNames);
     setDraftWords(res.words);
     setLockedChapters(res.lockedChapters);
+    setChapterNames(res.chapterNames);
     setActionHint(
       lockedChapters.length > 0
         ? `已保持锁定章节不变，将未锁定的 ${unlockedWordCount} 词按每章 ${size} 词均分`
@@ -185,9 +261,11 @@ export const ManageChaptersModal: React.FC<Props> = ({ book, onClose, onSaved })
     const count = Math.max(1, Math.min(unlockedWordCount || 1, Math.round(countInput || 1)));
     setCountInput(count);
     setUsedFixedSize(null);
-    const res = splitIntoChapterCountWithLocks(draftWords, count, lockedChapters);
+    setEditingChapterIdx(null);
+    const res = splitIntoChapterCountWithLocks(draftWords, count, lockedChapters, chapterNames);
     setDraftWords(res.words);
     setLockedChapters(res.lockedChapters);
+    setChapterNames(res.chapterNames);
     setActionHint(
       lockedChapters.length > 0
         ? `已保持锁定章节不变，将未锁定的 ${unlockedWordCount} 词拆分为 ${count} 章`
@@ -198,9 +276,11 @@ export const ManageChaptersModal: React.FC<Props> = ({ book, onClose, onSaved })
   const handleMergeUnlockedToOne = () => {
     if (!ensureHasUnlocked()) return;
     setUsedFixedSize(null);
-    const res = splitIntoChapterCountWithLocks(draftWords, 1, lockedChapters);
+    setEditingChapterIdx(null);
+    const res = splitIntoChapterCountWithLocks(draftWords, 1, lockedChapters, chapterNames);
     setDraftWords(res.words);
     setLockedChapters(res.lockedChapters);
+    setChapterNames(res.chapterNames);
     setActionHint(
       lockedChapters.length > 0
         ? `已保持锁定章节不变，将未锁定的 ${unlockedWordCount} 词合并为 1 章`
@@ -212,14 +292,17 @@ export const ManageChaptersModal: React.FC<Props> = ({ book, onClose, onSaved })
     if (!ensureHasUnlocked()) return;
     setUsedFixedSize(null);
     setOrderChanged(true);
+    setEditingChapterIdx(null);
     const res = splitChaptersByAddedDateWithLocks(
       draftWords,
       timeDir,
       book.createdAt,
       lockedChapters,
+      chapterNames,
     );
     setDraftWords(res.words);
     setLockedChapters(res.lockedChapters);
+    setChapterNames(res.chapterNames);
     const totalNow = groupWordsByChapter(res.words).length;
     const unlockedChCount = totalNow - res.lockedChapters.length;
     setActionHint(
@@ -233,15 +316,18 @@ export const ManageChaptersModal: React.FC<Props> = ({ book, onClose, onSaved })
     if (!ensureHasUnlocked()) return;
     setUsedFixedSize(null);
     setOrderChanged(true);
+    setEditingChapterIdx(null);
     const res = splitChaptersByAddedBatchWithLocks(
       draftWords,
       timeDir,
       book.createdAt,
       5,
       lockedChapters,
+      chapterNames,
     );
     setDraftWords(res.words);
     setLockedChapters(res.lockedChapters);
+    setChapterNames(res.chapterNames);
     const totalNow = groupWordsByChapter(res.words).length;
     const unlockedChCount = totalNow - res.lockedChapters.length;
     setActionHint(
@@ -257,15 +343,18 @@ export const ManageChaptersModal: React.FC<Props> = ({ book, onClose, onSaved })
     setSizeInput(size);
     setUsedFixedSize(lockedChapters.length === 0 ? size : null);
     setOrderChanged(true);
+    setEditingChapterIdx(null);
     const res = sortByAddedTimeAndSplitSizeWithLocks(
       draftWords,
       size,
       timeDir,
       book.createdAt,
       lockedChapters,
+      chapterNames,
     );
     setDraftWords(res.words);
     setLockedChapters(res.lockedChapters);
+    setChapterNames(res.chapterNames);
     setActionHint(
       lockedChapters.length > 0
         ? `已保持锁定章节不变，将未锁定的 ${unlockedWordCount} 词按添加时间（${timeDir === 'asc' ? '早→晚' : '晚→早'}）排序并按每章 ${size} 词切分`
@@ -276,6 +365,9 @@ export const ManageChaptersModal: React.FC<Props> = ({ book, onClose, onSaved })
   const handleReset = () => {
     setDraftWords(initialWords);
     setLockedChapters(initialLocked);
+    setChapterNames(initialChapterNames);
+    setEditingChapterIdx(null);
+    setEditingNameDraft('');
     setUsedFixedSize(null);
     setOrderChanged(false);
     setActionHint(null);
@@ -284,10 +376,19 @@ export const ManageChaptersModal: React.FC<Props> = ({ book, onClose, onSaved })
   const handleSave = async () => {
     setSaving(true);
     try {
+      let finalNames = chapterNames;
+      if (editingChapterIdx !== null) {
+        const next = { ...chapterNames };
+        const trimmed = editingNameDraft.trim();
+        if (trimmed) next[editingChapterIdx] = trimmed;
+        else delete next[editingChapterIdx];
+        finalNames = next;
+      }
       const res = await saveManualChapters(book.id, draftWords, {
         customChapters: usedFixedSize === null || lockedChapters.length > 0,
         persistOrder: orderChanged,
         lockedChapters,
+        chapterNames: finalNames,
         ...(usedFixedSize !== null ? { chapterSize: usedFixedSize } : {}),
       });
       onSaved?.(res.chapterCount);
@@ -308,7 +409,7 @@ export const ManageChaptersModal: React.FC<Props> = ({ book, onClose, onSaved })
             </div>
             <div>
               <h3 className="text-base font-bold text-slate-900 dark:text-white">
-                手动切分章节 · {book.name}
+                手动分章与命名 · {book.name}
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                 共 {draftWords.length} 词条 · 当前分为{' '}
@@ -512,7 +613,10 @@ export const ManageChaptersModal: React.FC<Props> = ({ book, onClose, onSaved })
                     }`}
                   >
                     {locked && <Lock className="h-2.5 w-2.5" />}
-                    Ch.{g.chapterIndex + 1} ({g.words.length}词)
+                    <span className="max-w-[120px] truncate">
+                      {getChapterShortLabel(g.chapterIndex, chapterNames)}
+                    </span>
+                    <span className="opacity-75">({g.words.length}词)</span>
                   </button>
                 );
               })}
@@ -580,12 +684,65 @@ export const ManageChaptersModal: React.FC<Props> = ({ book, onClose, onSaved })
                         : 'border-slate-200/70 dark:border-slate-800 bg-white dark:bg-slate-900'
                     }`}
                   >
-                    <div className="flex items-center gap-2">
-                      <span className="text-xs font-bold text-slate-900 dark:text-white">
-                        Chapter {group.chapterIndex + 1}
-                      </span>
+                    <div className="flex items-center gap-2 min-w-0 flex-1">
+                      {editingChapterIdx === group.chapterIndex ? (
+                        <div className="flex items-center gap-1.5 min-w-0 flex-1 max-w-xs">
+                          <span className="text-[11px] font-mono text-slate-400 shrink-0">
+                            Ch.{group.chapterIndex + 1}
+                          </span>
+                          <input
+                            type="text"
+                            autoFocus
+                            maxLength={40}
+                            value={editingNameDraft}
+                            onChange={(e) => setEditingNameDraft(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                commitEditingChapterName();
+                              } else if (e.key === 'Escape') {
+                                e.preventDefault();
+                                cancelEditingChapterName();
+                              }
+                            }}
+                            onBlur={commitEditingChapterName}
+                            placeholder={`Chapter ${group.chapterIndex + 1}（留空恢复默认）`}
+                            className="min-w-0 flex-1 rounded-lg border border-indigo-400 dark:border-indigo-500 bg-white dark:bg-slate-800 px-2 py-0.5 text-xs font-medium text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500/30"
+                          />
+                          <button
+                            type="button"
+                            onMouseDown={(e) => {
+                              e.preventDefault();
+                              commitEditingChapterName();
+                            }}
+                            className="rounded-md bg-indigo-600 p-1 text-white hover:bg-indigo-500 shrink-0"
+                            title="确认章节名称"
+                          >
+                            <Check className="h-3 w-3" />
+                          </button>
+                        </div>
+                      ) : (
+                        <>
+                          {chapterNames[group.chapterIndex] && (
+                            <span className="text-[10px] font-mono rounded bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 text-slate-500 dark:text-slate-400 shrink-0">
+                              Ch.{group.chapterIndex + 1}
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => startEditingChapterName(group.chapterIndex)}
+                            className="group/title inline-flex items-center gap-1.5 text-left min-w-0"
+                            title="点击自定义本章名称"
+                          >
+                            <span className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                              {getChapterDisplayName(group.chapterIndex, chapterNames)}
+                            </span>
+                            <Pencil className="h-3 w-3 text-slate-400 opacity-70 group-hover/title:text-indigo-500 group-hover/title:opacity-100 transition-colors shrink-0" />
+                          </button>
+                        </>
+                      )}
                       <span
-                        className={`rounded-md px-2 py-0.5 text-[11px] font-semibold ${
+                        className={`rounded-md px-2 py-0.5 text-[11px] font-semibold shrink-0 ${
                           isLocked
                             ? 'bg-amber-100/80 dark:bg-amber-900/60 text-amber-700 dark:text-amber-300'
                             : 'bg-indigo-50 dark:bg-indigo-950/70 text-indigo-600 dark:text-indigo-300'
@@ -594,7 +751,7 @@ export const ManageChaptersModal: React.FC<Props> = ({ book, onClose, onSaved })
                         {group.words.length} 词
                       </span>
                       {isLocked && (
-                        <span className="text-[11px] text-amber-700/80 dark:text-amber-300/80">
+                        <span className="hidden sm:inline text-[11px] text-amber-700/80 dark:text-amber-300/80 shrink-0">
                           切分与追加时受保护
                         </span>
                       )}
@@ -703,6 +860,9 @@ export const ManageChaptersModal: React.FC<Props> = ({ book, onClose, onSaved })
                                       disabled={targetLocked}
                                     >
                                       Ch.{g.chapterIndex + 1}
+                                      {chapterNames[g.chapterIndex]
+                                        ? ` · ${chapterNames[g.chapterIndex]}`
+                                        : ''}
                                       {targetLocked ? ' (已锁定)' : ''}
                                     </option>
                                   );
@@ -727,8 +887,8 @@ export const ManageChaptersModal: React.FC<Props> = ({ book, onClose, onSaved })
         <div className="flex items-center justify-between border-t border-slate-100 dark:border-slate-800 bg-white dark:bg-slate-900 px-5 py-3.5">
           <span className="text-xs text-slate-400">
             {isDirty
-              ? '分章或锁定状态已调整，点击右侧保存生效'
-              : '提示：锁定已完成章节后，追加新词与切分章节均不会影响前面章节'}
+              ? '分章、命名或锁定状态已调整，点击右侧保存生效'
+              : '提示：点击章节标题旁的铅笔可自定义名称；锁定章节可防切分与追加干扰'}
           </span>
 
           <div className="flex items-center gap-2">

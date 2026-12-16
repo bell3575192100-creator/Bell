@@ -7,6 +7,7 @@ import type {
   DictationHintLevel,
   ErrorBehavior,
   KeyboardSoundPack,
+  LearningMode,
   NavTab,
   ThemeMode,
 } from '@/types';
@@ -25,6 +26,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   autoPronounceOnComplete: true,
   speechRate: 1.0,
   errorBehavior: 'reset',
+  learningMode: 'typing',
   dictationEnabled: true,
   dictationHintLevel: 'hidden',
   firstLetterHint: false,
@@ -52,6 +54,7 @@ interface AppState extends AppSettings {
   setAutoPronounceOnComplete: (enabled: boolean) => void;
   setSpeechRate: (rate: number) => void;
   setErrorBehavior: (behavior: ErrorBehavior) => void;
+  setLearningMode: (mode: LearningMode) => void;
   setDictationEnabled: (enabled: boolean) => void;
   setDictationHintLevel: (level: DictationHintLevel) => void;
   setFirstLetterHint: (enabled: boolean) => void;
@@ -90,6 +93,11 @@ export const useAppStore = create<AppState>()(
       setAutoPronounceOnComplete: (autoPronounceOnComplete) => set({ autoPronounceOnComplete }),
       setSpeechRate: (speechRate) => set({ speechRate: Math.max(0.7, Math.min(1.4, speechRate)) }),
       setErrorBehavior: (errorBehavior) => set({ errorBehavior }),
+      setLearningMode: (learningMode) =>
+        set((state) => ({
+          learningMode,
+          dictationEnabled: learningMode === 'typing' ? true : state.dictationEnabled,
+        })),
       setDictationEnabled: (dictationEnabled) => set({ dictationEnabled }),
       setDictationHintLevel: (dictationHintLevel) => set({ dictationHintLevel }),
       setFirstLetterHint: (firstLetterHint) => set({ firstLetterHint }),
@@ -116,11 +124,19 @@ export const useAppStore = create<AppState>()(
           dictationEnabled: true,
         }),
       startCustomQueue: (practiceQueue) =>
-        set({
-          practiceQueue,
-          activeTab: 'typing',
-          dictationEnabled:
-            practiceQueue.forceDictation !== undefined ? practiceQueue.forceDictation : true,
+        set((state) => {
+          const nextMode = practiceQueue.learningMode ?? state.learningMode;
+          return {
+            practiceQueue,
+            activeTab: 'typing',
+            learningMode: nextMode,
+            dictationEnabled:
+              practiceQueue.forceDictation !== undefined
+                ? practiceQueue.forceDictation
+                : nextMode === 'typing'
+                  ? true
+                  : state.dictationEnabled,
+          };
         }),
       clearCustomQueue: () => set({ practiceQueue: null, dictationEnabled: true }),
       applySettings: (partial) => set((state) => ({ ...state, ...partial })),
@@ -137,6 +153,7 @@ export const useAppStore = create<AppState>()(
           autoPronounceOnComplete: s.autoPronounceOnComplete,
           speechRate: s.speechRate,
           errorBehavior: s.errorBehavior,
+          learningMode: s.learningMode,
           dictationEnabled: s.dictationEnabled,
           dictationHintLevel: s.dictationHintLevel,
           firstLetterHint: s.firstLetterHint,
@@ -163,6 +180,7 @@ export const useAppStore = create<AppState>()(
         autoPronounceOnComplete: state.autoPronounceOnComplete,
         speechRate: state.speechRate,
         errorBehavior: state.errorBehavior,
+        learningMode: state.learningMode,
         dictationHintLevel: state.dictationHintLevel,
         firstLetterHint: state.firstLetterHint,
         dictationShuffle: state.dictationShuffle,

@@ -15,7 +15,9 @@ import { speechManager } from '@/services/speechManager';
 export interface SessionResultSummary {
   title: string;
   isDictation: boolean;
+  sessionMode?: 'typing' | 'dictation' | 'en-to-zh';
   totalWords: number;
+  correctWords?: number;
   wpm: number;
   accuracy: number;
   durationMs: number;
@@ -55,6 +57,12 @@ export const SessionSummaryModal: React.FC<Props> = ({
   onClose,
 }) => {
   const isPerfect = summary.mistakeWords.length === 0;
+  const isQuizMode = summary.sessionMode === 'en-to-zh';
+  const headingTitle = isQuizMode
+    ? '看英选汉完成！'
+    : summary.isDictation
+      ? '默写完成！'
+      : '本轮练习完成！';
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/55 backdrop-blur-sm p-4">
@@ -73,7 +81,7 @@ export const SessionSummaryModal: React.FC<Props> = ({
             </div>
             <div>
               <h2 className="text-lg font-bold text-slate-900 dark:text-white">
-                {summary.isDictation ? '默写完成！' : '本轮练习完成！'}
+                {headingTitle}
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">{summary.title}</p>
             </div>
@@ -91,9 +99,13 @@ export const SessionSummaryModal: React.FC<Props> = ({
         <div className="mt-5 grid grid-cols-4 gap-2.5">
           <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/70 p-3 text-center">
             <div className="text-xl font-bold font-mono text-indigo-600 dark:text-indigo-400">
-              {summary.wpm}
+              {isQuizMode
+                ? `${summary.correctWords ?? Math.max(0, summary.totalWords - summary.mistakeWords.length)}`
+                : summary.wpm}
             </div>
-            <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">WPM</div>
+            <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+              {isQuizMode ? '答对词数' : 'WPM'}
+            </div>
           </div>
           <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/70 p-3 text-center">
             <div
@@ -188,7 +200,9 @@ export const SessionSummaryModal: React.FC<Props> = ({
           </div>
         ) : (
           <div className="mt-4 rounded-2xl bg-emerald-50/60 dark:bg-emerald-950/30 border border-emerald-200/50 dark:border-emerald-900/50 px-4 py-3 text-center text-xs text-emerald-700 dark:text-emerald-300">
-            全对零失误！你的拼写肌肉记忆非常扎实。
+            {isQuizMode
+              ? '全对零失误！词义识别非常扎实，可以试试进入默写模式巩固拼写。'
+              : '全对零失误！你的拼写肌肉记忆非常扎实。'}
           </div>
         )}
 

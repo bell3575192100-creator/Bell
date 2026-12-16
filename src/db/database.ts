@@ -2,6 +2,7 @@ import Dexie, { type Table } from 'dexie';
 import {
   compactChaptersWithLocks,
   countChaptersFromWords,
+  normalizeChapterNames,
   splitByFixedSizeWithLocks,
 } from '@/services/chapterManager';
 import type {
@@ -375,7 +376,7 @@ export async function reindexBookChapters(bookId: string, newChapterSize?: numbe
 
   const rawWords = await db.words.where('bookId').equals(bookId).toArray();
   const lockedChapters = book.lockedChapters ?? [];
-  const res = splitByFixedSizeWithLocks(rawWords, chapterSize, lockedChapters);
+  const res = splitByFixedSizeWithLocks(rawWords, chapterSize, lockedChapters, book.chapterNames ?? {});
   const updated = res.words.map((w, idx) => ({
     ...w,
     orderIndex: w.orderIndex ?? idx,
@@ -388,10 +389,33 @@ export async function reindexBookChapters(bookId: string, newChapterSize?: numbe
       chapterCount: countChaptersFromWords(updated),
       customChapters: res.lockedChapters.length > 0,
       lockedChapters: res.lockedChapters,
+      chapterNames: res.chapterNames,
       wordCount: updated.length,
       updatedAt: Date.now(),
     });
   });
+}
+
+export async function updateChapterName(
+  bookId: string,
+  chapterIndex: number,
+  name: string,
+): Promise<Record<number, string>> {
+  const book = await db.books.get(bookId);
+  if (!book) return {};
+  const nextNames: Record<number, string> = { ...(book.chapterNames ?? {}) };
+  const trimmed = name.trim();
+  if (trimmed) {
+    nextNames[chapterIndex] = trimmed;
+  } else {
+    delete nextNames[chapterIndex];
+  }
+  const normalized = normalizeChapterNames(nextNames);
+  await db.books.update(bookId, {
+    chapterNames: normalized,
+    updatedAt: Date.now(),
+  });
+  return normalized;
 }
 
 export async function saveManualChapters(
@@ -402,17 +426,21 @@ export async function saveManualChapters(
     chapterSize?: number;
     persistOrder?: boolean;
     lockedChapters?: number[];
+    chapterNames?: Record<number, string>;
   } = {},
-): Promise<{ chapterCount: number; lockedChapters: number[] }> {
+): Promise<{ chapterCount: number; lockedChapters: number[]; chapterNames: Record<number, string> }> {
   const prepared = options.persistOrder
     ? words.map((w, idx) => ({ ...w, orderIndex: idx }))
     : words;
-  const compacted = compactChaptersWithLocks(prepared, options.lockedChapters ?? []);
+  const existingBook = options.chapterNames === undefined ? await db.books.get(bookId) : undefined;
+  const sourceNames = options.chapterNames ?? existingBook?.chapterNames ?? {};
+  const compacted = compactChaptersWithLocks(prepared, options.lockedChapters ?? [], sourceNames);
   const chapterCount = countChaptersFromWords(compacted.words);
   const patch: Partial<WordBook> = {
     chapterCount,
     customChapters: options.customChapters ?? true,
     lockedChapters: compacted.lockedChapters,
+    chapterNames: compacted.chapterNames,
     wordCount: compacted.words.length,
     updatedAt: Date.now(),
   };
@@ -427,7 +455,11 @@ export async function saveManualChapters(
     await db.books.update(bookId, patch);
   });
 
-  return { chapterCount, lockedChapters: compacted.lockedChapters };
+  return {
+    chapterCount,
+    lockedChapters: compacted.lockedChapters,
+    chapterNames: compacted.chapterNames,
+  };
 }
 
 export async function deleteSingleWord(wordId: string): Promise<void> {
@@ -436,11 +468,13 @@ export async function deleteSingleWord(wordId: string): Promise<void> {
   await db.words.delete(wordId);
   const book = await db.books.get(entry.bookId);
   const hasLocks = Boolean(book?.lockedChapters && book.lockedChapters.length > 0);
-  if (book?.customChapters || hasLocks) {
+  const hasNames = Boolean(book?.chapterNames && Object.keys(book.chapterNames).length > 0);
+  if (book?.customChapters || hasLocks || hasNames) {
     const remaining = await db.words.where('bookId').equals(entry.bookId).toArray();
     await saveManualChapters(entry.bookId, remaining, {
-      customChapters: true,
+      customChapters: Boolean(book?.customChapters || hasLocks),
       lockedChapters: book?.lockedChapters ?? [],
+      chapterNames: book?.chapterNames ?? {},
     });
   } else {
     await reindexBookChapters(entry.bookId);

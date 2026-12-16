@@ -48,7 +48,7 @@ import {
   markWordAsMastered,
 } from '@/services/srsScheduler';
 import { ManageChaptersModal } from '@/components/ManageChaptersModal';
-import { sortWordsByChapterAndOrder } from '@/services/chapterManager';
+import { getChapterShortLabel, sortWordsByChapterAndOrder } from '@/services/chapterManager';
 import type {
   DictManifest,
   EntryType,
@@ -304,7 +304,7 @@ export const WordBooksPage: React.FC = () => {
                     type="button"
                     onClick={() => setChapterBook(book)}
                     className="inline-flex items-center gap-1 rounded-xl border border-slate-200 dark:border-slate-700 px-2.5 py-2 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
-                    title="手动切分、合并或调整章节"
+                    title="手动切分、锁定章节与自定义章节名称"
                   >
                     <Scissors className="h-3.5 w-3.5" />
                     分章
@@ -1202,8 +1202,8 @@ const BookWordsModal: React.FC<{
                     <span className="font-mono text-sm font-bold text-slate-900 dark:text-white">
                       {w.word}
                     </span>
-                    <span className="text-[10px] rounded bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 text-slate-500">
-                      Ch.{w.chapterIndex + 1}
+                    <span className="text-[10px] rounded bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 text-slate-500 max-w-[120px] truncate">
+                      {getChapterShortLabel(w.chapterIndex, book.chapterNames)}
                     </span>
                     <span className={`text-[10px] rounded-full px-2 py-0.5 font-medium ${statusBadge.cls}`}>
                       {statusBadge.label}

@@ -2,10 +2,13 @@ import { describe, expect, it } from 'vitest';
 import {
   compactChapterIndices,
   countChaptersFromWords,
+  getChapterDisplayName,
+  getChapterShortLabel,
   mergeChapterWithPrevious,
   mergeChapterWithPreviousWithLocks,
   moveWordToChapter,
   moveWordToChapterWithLocks,
+  normalizeChapterNames,
   sortWordsByChapterAndOrder,
   splitByFixedSize,
   splitByFixedSizeWithLocks,
@@ -232,5 +235,41 @@ describe('chapterManager', () => {
 
     const blockedMoveIn = moveWordToChapterWithLocks(words, 'w4', 0, [0]);
     expect(blockedMoveIn.words.find((w) => w.id === 'w4')?.chapterIndex).toBe(1);
+  });
+
+  it('preserves and remaps custom chapter names across split, merge, and locked bulk re-split', () => {
+    expect(getChapterDisplayName(0, { 0: ' 核心高频 ' })).toBe('核心高频');
+    expect(getChapterDisplayName(1, { 0: '核心高频' })).toBe('Chapter 2');
+    expect(getChapterShortLabel(1, { 0: '核心高频' })).toBe('Ch.2');
+    expect(normalizeChapterNames({ 0: '  Unit 1  ', 1: '   ', [-1]: 'bad' })).toEqual({
+      0: 'Unit 1',
+    });
+
+    const words = [
+      makeWord('a', 0, 0),
+      makeWord('b', 0, 1),
+      makeWord('c', 1, 2),
+      makeWord('d', 1, 3),
+      makeWord('e', 2, 4),
+    ];
+    const names = { 0: '基础词', 1: '进阶词', 2: '冲刺词' };
+
+    // Splitting chapter 0 before 'b' keeps '基础词' on Ch.0, creates unnamed Ch.1, shifts Ch.1->2 and Ch.2->3
+    const afterSplit = splitChapterBeforeWordWithLocks(words, 'b', [], names);
+    expect(afterSplit.chapterNames).toEqual({ 0: '基础词', 2: '进阶词', 3: '冲刺词' });
+
+    // Merging Ch.1 back into Ch.0 restores the original names cleanly
+    const afterMerge = mergeChapterWithPreviousWithLocks(
+      afterSplit.words,
+      1,
+      afterSplit.lockedChapters,
+      afterSplit.chapterNames,
+    );
+    expect(afterMerge.chapterNames).toEqual({ 0: '基础词', 1: '进阶词', 2: '冲刺词' });
+
+    // Bulk re-split preserving locked Ch.0 keeps Ch.0's custom name while resetting unlocked chapters
+    const afterLockedSplit = splitByFixedSizeWithLocks(words, 1, [0], names);
+    expect(afterLockedSplit.lockedChapters).toEqual([0]);
+    expect(afterLockedSplit.chapterNames).toEqual({ 0: '基础词' });
   });
 });
