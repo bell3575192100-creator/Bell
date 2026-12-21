@@ -18,6 +18,7 @@ import {
   Search,
   Sparkles,
   Trash2,
+  Trophy,
   Upload,
   Volume2,
   X,
@@ -263,6 +264,16 @@ export const WordBooksPage: React.FC = () => {
                         已锁 {book.lockedChapters.length} 章
                       </span>
                     )}
+                    {book.challengeClearedChapters &&
+                      Object.keys(book.challengeClearedChapters).length > 0 && (
+                        <span
+                          className="inline-flex items-center gap-1 rounded-md bg-emerald-50 dark:bg-emerald-950/50 px-2 py-0.5 text-emerald-700 dark:text-emerald-300"
+                          title={`已完成 ${Object.keys(book.challengeClearedChapters).length} / ${chapters} 章闯关`}
+                        >
+                          <Trophy className="h-3 w-3 text-amber-500" />
+                          已闯关 {Object.keys(book.challengeClearedChapters).length}/{chapters} 章
+                        </span>
+                      )}
                     {st.phrases > 0 && (
                       <span className="rounded-md bg-amber-50 dark:bg-amber-950/50 px-2 py-0.5 text-amber-700 dark:text-amber-300">
                         含 {st.phrases} 短语

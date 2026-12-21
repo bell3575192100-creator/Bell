@@ -1,4 +1,4 @@
-import type { WordEntry } from '@/types';
+import type { ChapterChallengeRecord, WordEntry } from '@/types';
 
 export interface ChapterGroup {
   chapterIndex: number;
@@ -9,6 +9,7 @@ export interface ChapterState {
   words: WordEntry[];
   lockedChapters: number[];
   chapterNames: Record<number, string>;
+  challengeClearedChapters: Record<number, ChapterChallengeRecord>;
 }
 
 export type TimeSortDirection = 'asc' | 'desc';
@@ -93,14 +94,38 @@ export function getChapterShortLabel(
 }
 
 /**
- * Compact chapter indices to 0, 1, 2, ... while remapping locked chapter indices and custom chapter names cleanly.
+ * Normalize challenge-cleared chapter records (drop invalid indices or indices outside validChapters).
+ */
+export function normalizeChallengeRecords(
+  records?: Record<number, ChapterChallengeRecord>,
+  validChapters?: Set<number>,
+): Record<number, ChapterChallengeRecord> {
+  const result: Record<number, ChapterChallengeRecord> = {};
+  if (!records) return result;
+  for (const [rawKey, val] of Object.entries(records)) {
+    const idx = Number(rawKey);
+    if (!Number.isInteger(idx) || idx < 0) continue;
+    if (validChapters && !validChapters.has(idx)) continue;
+    if (val && typeof val.clearedAt === 'number') {
+      result[idx] = val;
+    }
+  }
+  return result;
+}
+
+/**
+ * Compact chapter indices to 0, 1, 2, ... while remapping locked chapter indices,
+ * custom chapter names, and challenge-cleared records cleanly.
  */
 export function compactChaptersWithLocks(
   words: WordEntry[],
   lockedChapters: number[] = [],
   chapterNames: Record<number, string> = {},
+  challengeClearedChapters: Record<number, ChapterChallengeRecord> = {},
 ): ChapterState {
-  if (words.length === 0) return { words: [], lockedChapters: [], chapterNames: {} };
+  if (words.length === 0) {
+    return { words: [], lockedChapters: [], chapterNames: {}, challengeClearedChapters: {} };
+  }
   const sorted = sortWordsByChapterAndOrder(words);
 
   const uniqueChapters = Array.from(new Set(sorted.map((w) => w.chapterIndex)));
@@ -121,10 +146,15 @@ export function compactChaptersWithLocks(
   }
 
   const nextNames: Record<number, string> = {};
+  const nextCleared: Record<number, ChapterChallengeRecord> = {};
   for (const [oldIdx, newIdx] of remap.entries()) {
     const custom = chapterNames[oldIdx]?.trim();
     if (custom) {
       nextNames[newIdx] = custom;
+    }
+    const cleared = challengeClearedChapters[oldIdx];
+    if (cleared) {
+      nextCleared[newIdx] = cleared;
     }
   }
 
@@ -132,6 +162,7 @@ export function compactChaptersWithLocks(
     words: nextWords,
     lockedChapters: normalizeLockedChapters(nextLocked),
     chapterNames: nextNames,
+    challengeClearedChapters: nextCleared,
   };
 }
 
@@ -171,24 +202,35 @@ export function splitChapterBeforeWordWithLocks(
   wordId: string,
   lockedChapters: number[] = [],
   chapterNames: Record<number, string> = {},
+  challengeClearedChapters: Record<number, ChapterChallengeRecord> = {},
 ): ChapterState {
-  const compacted = compactChaptersWithLocks(words, lockedChapters, chapterNames);
+  const compacted = compactChaptersWithLocks(
+    words,
+    lockedChapters,
+    chapterNames,
+    challengeClearedChapters,
+  );
   const lockedSet = new Set(compacted.lockedChapters);
   const groups = groupWordsByChapter(compacted.words);
   const result: WordEntry[] = [];
   const nextLocked: number[] = [];
   const nextNames: Record<number, string> = {};
+  const nextCleared: Record<number, ChapterChallengeRecord> = {};
   let nextChapterIdx = 0;
 
   for (const group of groups) {
     const isLocked = lockedSet.has(group.chapterIndex);
     const existingName = compacted.chapterNames[group.chapterIndex];
+    const existingCleared = compacted.challengeClearedChapters[group.chapterIndex];
     const splitPos = isLocked ? -1 : group.words.findIndex((w) => w.id === wordId);
     if (splitPos > 0) {
       const firstHalf = group.words.slice(0, splitPos);
       const secondHalf = group.words.slice(splitPos);
       if (existingName) {
         nextNames[nextChapterIdx] = existingName;
+      }
+      if (existingCleared) {
+        nextCleared[nextChapterIdx] = existingCleared;
       }
       for (const w of firstHalf) {
         result.push({ ...w, chapterIndex: nextChapterIdx });
@@ -205,6 +247,9 @@ export function splitChapterBeforeWordWithLocks(
       if (existingName) {
         nextNames[nextChapterIdx] = existingName;
       }
+      if (existingCleared) {
+        nextCleared[nextChapterIdx] = existingCleared;
+      }
       for (const w of group.words) {
         result.push({ ...w, chapterIndex: nextChapterIdx });
       }
@@ -216,6 +261,7 @@ export function splitChapterBeforeWordWithLocks(
     words: result,
     lockedChapters: normalizeLockedChapters(nextLocked),
     chapterNames: nextNames,
+    challengeClearedChapters: nextCleared,
   };
 }
 
@@ -232,8 +278,14 @@ export function mergeChapterWithPreviousWithLocks(
   chapterIndex: number,
   lockedChapters: number[] = [],
   chapterNames: Record<number, string> = {},
+  challengeClearedChapters: Record<number, ChapterChallengeRecord> = {},
 ): ChapterState {
-  const compacted = compactChaptersWithLocks(words, lockedChapters, chapterNames);
+  const compacted = compactChaptersWithLocks(
+    words,
+    lockedChapters,
+    chapterNames,
+    challengeClearedChapters,
+  );
   const lockedSet = new Set(compacted.lockedChapters);
   if (chapterIndex <= 0 || lockedSet.has(chapterIndex) || lockedSet.has(chapterIndex - 1)) {
     return compacted;
@@ -243,10 +295,21 @@ export function mergeChapterWithPreviousWithLocks(
     mergedNames[chapterIndex - 1] = mergedNames[chapterIndex];
   }
   delete mergedNames[chapterIndex];
+
+  // If both merged chapters were cleared, keep the previous chapter's record;
+  // if an uncleared chapter is merged into a cleared chapter, clear the merged status so user can re-verify.
+  const mergedCleared: Record<number, ChapterChallengeRecord> = {
+    ...compacted.challengeClearedChapters,
+  };
+  if (!(mergedCleared[chapterIndex - 1] && mergedCleared[chapterIndex])) {
+    delete mergedCleared[chapterIndex - 1];
+  }
+  delete mergedCleared[chapterIndex];
+
   const updated = compacted.words.map((w) =>
     w.chapterIndex === chapterIndex ? { ...w, chapterIndex: chapterIndex - 1 } : w,
   );
-  return compactChaptersWithLocks(updated, compacted.lockedChapters, mergedNames);
+  return compactChaptersWithLocks(updated, compacted.lockedChapters, mergedNames, mergedCleared);
 }
 
 export function mergeChapterWithPrevious(words: WordEntry[], chapterIndex: number): WordEntry[] {
@@ -263,8 +326,14 @@ export function moveWordToChapterWithLocks(
   targetChapterIndex: number,
   lockedChapters: number[] = [],
   chapterNames: Record<number, string> = {},
+  challengeClearedChapters: Record<number, ChapterChallengeRecord> = {},
 ): ChapterState {
-  const compacted = compactChaptersWithLocks(words, lockedChapters, chapterNames);
+  const compacted = compactChaptersWithLocks(
+    words,
+    lockedChapters,
+    chapterNames,
+    challengeClearedChapters,
+  );
   const lockedSet = new Set(compacted.lockedChapters);
   const clampedTarget = Math.max(0, Math.round(targetChapterIndex));
   const current = compacted.words.find((w) => w.id === wordId);
@@ -274,7 +343,12 @@ export function moveWordToChapterWithLocks(
   const updated = compacted.words.map((w) =>
     w.id === wordId ? { ...w, chapterIndex: clampedTarget } : w,
   );
-  return compactChaptersWithLocks(updated, compacted.lockedChapters, compacted.chapterNames);
+  return compactChaptersWithLocks(
+    updated,
+    compacted.lockedChapters,
+    compacted.chapterNames,
+    compacted.challengeClearedChapters,
+  );
 }
 
 export function moveWordToChapter(
@@ -296,13 +370,20 @@ export function applyTransformPreservingLocked(
   lockedChapters: number[],
   transformUnlocked: (unlockedWords: WordEntry[]) => WordEntry[],
   chapterNames: Record<number, string> = {},
+  challengeClearedChapters: Record<number, ChapterChallengeRecord> = {},
 ): ChapterState {
-  const compacted = compactChaptersWithLocks(words, lockedChapters, chapterNames);
+  const compacted = compactChaptersWithLocks(
+    words,
+    lockedChapters,
+    chapterNames,
+    challengeClearedChapters,
+  );
   if (compacted.lockedChapters.length === 0) {
     return {
       words: compactChapterIndices(transformUnlocked(compacted.words)),
       lockedChapters: [],
       chapterNames: {},
+      challengeClearedChapters: {},
     };
   }
 
@@ -311,6 +392,7 @@ export function applyTransformPreservingLocked(
   const preservedLockedWords: WordEntry[] = [];
   const nextLockedIndices: number[] = [];
   const nextLockedNames: Record<number, string> = {};
+  const nextLockedCleared: Record<number, ChapterChallengeRecord> = {};
   const unlockedWords: WordEntry[] = [];
 
   let lockedChapterCursor = 0;
@@ -320,6 +402,10 @@ export function applyTransformPreservingLocked(
       const customName = compacted.chapterNames[g.chapterIndex];
       if (customName) {
         nextLockedNames[lockedChapterCursor] = customName;
+      }
+      const cleared = compacted.challengeClearedChapters[g.chapterIndex];
+      if (cleared) {
+        nextLockedCleared[lockedChapterCursor] = cleared;
       }
       for (const w of g.words) {
         preservedLockedWords.push({ ...w, chapterIndex: lockedChapterCursor });
@@ -335,6 +421,7 @@ export function applyTransformPreservingLocked(
       words: preservedLockedWords,
       lockedChapters: nextLockedIndices,
       chapterNames: nextLockedNames,
+      challengeClearedChapters: nextLockedCleared,
     };
   }
 
@@ -351,6 +438,7 @@ export function applyTransformPreservingLocked(
     words: combined,
     lockedChapters: nextLockedIndices,
     chapterNames: nextLockedNames,
+    challengeClearedChapters: nextLockedCleared,
   };
 }
 
@@ -372,12 +460,14 @@ export function splitByFixedSizeWithLocks(
   sizePerChapter: number,
   lockedChapters: number[] = [],
   chapterNames: Record<number, string> = {},
+  challengeClearedChapters: Record<number, ChapterChallengeRecord> = {},
 ): ChapterState {
   return applyTransformPreservingLocked(
     words,
     lockedChapters,
     (unlocked) => splitByFixedSize(unlocked, sizePerChapter),
     chapterNames,
+    challengeClearedChapters,
   );
 }
 
@@ -409,12 +499,14 @@ export function splitIntoChapterCountWithLocks(
   numChapters: number,
   lockedChapters: number[] = [],
   chapterNames: Record<number, string> = {},
+  challengeClearedChapters: Record<number, ChapterChallengeRecord> = {},
 ): ChapterState {
   return applyTransformPreservingLocked(
     words,
     lockedChapters,
     (unlocked) => splitIntoChapterCount(unlocked, numChapters),
     chapterNames,
+    challengeClearedChapters,
   );
 }
 
@@ -488,12 +580,14 @@ export function splitChaptersByAddedDateWithLocks(
   fallbackTimestamp = 0,
   lockedChapters: number[] = [],
   chapterNames: Record<number, string> = {},
+  challengeClearedChapters: Record<number, ChapterChallengeRecord> = {},
 ): ChapterState {
   return applyTransformPreservingLocked(
     words,
     lockedChapters,
     (unlocked) => splitChaptersByAddedDate(unlocked, direction, fallbackTimestamp),
     chapterNames,
+    challengeClearedChapters,
   );
 }
 
@@ -530,12 +624,14 @@ export function splitChaptersByAddedBatchWithLocks(
   gapMinutes = 5,
   lockedChapters: number[] = [],
   chapterNames: Record<number, string> = {},
+  challengeClearedChapters: Record<number, ChapterChallengeRecord> = {},
 ): ChapterState {
   return applyTransformPreservingLocked(
     words,
     lockedChapters,
     (unlocked) => splitChaptersByAddedBatch(unlocked, direction, fallbackTimestamp, gapMinutes),
     chapterNames,
+    challengeClearedChapters,
   );
 }
 
@@ -546,6 +642,7 @@ export function sortByAddedTimeAndSplitSizeWithLocks(
   fallbackTimestamp = 0,
   lockedChapters: number[] = [],
   chapterNames: Record<number, string> = {},
+  challengeClearedChapters: Record<number, ChapterChallengeRecord> = {},
 ): ChapterState {
   return applyTransformPreservingLocked(
     words,
@@ -555,5 +652,6 @@ export function sortByAddedTimeAndSplitSizeWithLocks(
       return splitByFixedSize(sorted, sizePerChapter);
     },
     chapterNames,
+    challengeClearedChapters,
   );
 }

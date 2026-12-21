@@ -7,6 +7,13 @@ export interface SentenceItem {
   zh: string;
 }
 
+export interface ChapterChallengeRecord {
+  clearedAt: number;
+  stage1Accuracy: number; // 第 1 关（再认）准确率 %
+  stage2Accuracy: number; // 第 2 关（默写）准确率 %
+  attempts: number;       // 累计通关次数
+}
+
 export interface WordBook {
   id: string;
   name: string;
@@ -16,6 +23,7 @@ export interface WordBook {
   customChapters?: boolean;
   lockedChapters?: number[];
   chapterNames?: Record<number, string>;
+  challengeClearedChapters?: Record<number, ChapterChallengeRecord>;
   wordCount: number;
   createdAt: number;
   updatedAt: number;
@@ -38,6 +46,8 @@ export interface WordEntry {
 }
 
 export type MasteryStatus = 'new' | 'learning' | 'familiar' | 'mastered';
+export type SchedulerAlgorithm = 'fsrs' | 'ebbinghaus';
+export type FsrsRating = 1 | 2 | 3 | 4; // 1: Again, 2: Hard, 3: Good, 4: Easy
 
 export interface WordProgress {
   wordKey: string;
@@ -48,6 +58,16 @@ export interface WordProgress {
   lastPracticedAt: number;
   correctCount: number;
   status: MasteryStatus;
+  // FSRS-4.5 adaptive memory fields (lazily initialized for legacy records)
+  stability?: number;      // memory stability S in days
+  difficulty?: number;     // difficulty D in [1.0, 10.0]
+  reps?: number;           // successful review count
+  lapses?: number;         // lapse/error count
+  lastRating?: FsrsRating; // most recent rating
+  avgLatencyMs?: number;   // exponential moving average first-key latency (ms)
+  // Review Plan completion tracking (3x copy-typing or 1x dictation completes a due review)
+  copyReviewCount?: number;  // 0..2 partial copy-typing passes toward current due review
+  lastReviewedDate?: string; // local YYYY-MM-DD when a review was last completed
 }
 
 export interface MistakeRecord {
@@ -80,7 +100,7 @@ export type KeyboardSoundPack =
 export type AccentType = 'us' | 'uk';
 export type ErrorBehavior = 'reset' | 'block';
 export type DictationHintLevel = 'hidden' | 'first-letter' | 'audio-only';
-export type LearningMode = 'typing' | 'en-to-zh';
+export type LearningMode = 'typing' | 'copy-typing' | 'en-to-zh' | 'cloze' | 'challenge';
 export type NavTab = 'typing' | 'books' | 'review' | 'mistakes' | 'settings';
 
 export type PracticeMode = 'chapter' | 'review' | 'mistakes';
@@ -112,9 +132,14 @@ export interface AppSettings {
   firstLetterHint: boolean;
   dictationShuffle: boolean;
   showTranslation: boolean;
+  clozeShowTranslation: boolean;
   showSentences: boolean;
   showPhonetic: boolean;
   mistakeGraduateStreak: number;
+  schedulerAlgorithm: SchedulerAlgorithm;
+  fsrsTargetRetention: number; // e.g. 0.85 | 0.90 | 0.95
+  dailyReviewLimit: number;    // 0 = unlimited, default 60
+  enableReviewFuzz: boolean;
   activeBookId: string | null;
   activeChapterIndex: number;
 }

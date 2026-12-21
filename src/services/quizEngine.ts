@@ -1,4 +1,5 @@
 import type { WordEntry } from '@/types';
+import type { ConfusableWordItem } from '@/services/confusableService';
 import { shuffleArray } from '@/services/typingEngine';
 
 export interface QuizChoice {
@@ -6,6 +7,7 @@ export interface QuizChoice {
   text: string;
   isCorrect: boolean;
   sourceWord?: string;
+  isConfusable?: boolean;
 }
 
 export interface QuizQuestion {
@@ -60,6 +62,7 @@ function normalizeMeaningKey(text: string): string {
 /**
  * Build a 4-option English-to-Chinese multiple-choice question for `target`.
  * Distractors are selected in priority order:
+ * 0. Up to 2 high-value visually confusable words from `confusablePool` (marked `isConfusable: true`)
  * 1. Same-type entries from `primaryPool` (e.g., current wordbook)
  * 2. Remaining entries from `primaryPool`
  * 3. Entries from `secondaryPool` (e.g., other wordbooks in local DB)
@@ -70,6 +73,7 @@ export function buildEnglishToChineseQuestion(
   primaryPool: WordEntry[],
   secondaryPool: WordEntry[] = [],
   optionCount = 4,
+  confusablePool: ConfusableWordItem[] = [],
 ): QuizQuestion {
   const desiredCount = Math.max(2, Math.min(6, optionCount));
   const correctText = formatQuizOptionText(target);
@@ -77,6 +81,28 @@ export function buildEnglishToChineseQuestion(
   const targetWordKey = target.word.trim().toLowerCase();
 
   const distractors: QuizChoice[] = [];
+
+  // Priority 0: mix up to 2 high-value confusable word distractors
+  if (confusablePool.length > 0) {
+    const maxConfusable = Math.min(2, desiredCount - 1);
+    const shuffledConfusables = shuffleArray(confusablePool);
+    for (const item of shuffledConfusables) {
+      if (distractors.length >= maxConfusable) break;
+      if (item.word.trim().toLowerCase() === targetWordKey) continue;
+      const text = formatQuizOptionText({ trans: item.trans });
+      if (text === '暂无释义') continue;
+      const key = normalizeMeaningKey(text);
+      if (usedMeanings.has(key)) continue;
+      usedMeanings.add(key);
+      distractors.push({
+        id: `cf-${item.word}`,
+        text,
+        isCorrect: false,
+        sourceWord: item.word,
+        isConfusable: true,
+      });
+    }
+  }
 
   const tryAddFromPool = (pool: WordEntry[], matchEntryType: boolean) => {
     if (distractors.length >= desiredCount - 1) return;

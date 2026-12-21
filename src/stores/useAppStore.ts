@@ -9,6 +9,7 @@ import type {
   KeyboardSoundPack,
   LearningMode,
   NavTab,
+  SchedulerAlgorithm,
   ThemeMode,
 } from '@/types';
 
@@ -32,9 +33,14 @@ export const DEFAULT_SETTINGS: AppSettings = {
   firstLetterHint: false,
   dictationShuffle: false,
   showTranslation: true,
+  clozeShowTranslation: false,
   showSentences: true,
   showPhonetic: true,
   mistakeGraduateStreak: 2,
+  schedulerAlgorithm: 'fsrs',
+  fsrsTargetRetention: 0.9,
+  dailyReviewLimit: 60,
+  enableReviewFuzz: true,
   activeBookId: null,
   activeChapterIndex: 0,
 };
@@ -60,9 +66,14 @@ interface AppState extends AppSettings {
   setFirstLetterHint: (enabled: boolean) => void;
   setDictationShuffle: (shuffle: boolean) => void;
   setShowTranslation: (show: boolean) => void;
+  setClozeShowTranslation: (show: boolean) => void;
   setShowSentences: (show: boolean) => void;
   setShowPhonetic: (show: boolean) => void;
   setMistakeGraduateStreak: (streak: number) => void;
+  setSchedulerAlgorithm: (alg: SchedulerAlgorithm) => void;
+  setFsrsTargetRetention: (retention: number) => void;
+  setDailyReviewLimit: (limit: number) => void;
+  setEnableReviewFuzz: (enabled: boolean) => void;
   setActiveBook: (bookId: string | null, chapterIndex?: number) => void;
   setActiveChapter: (chapterIndex: number) => void;
   startCustomQueue: (queue: ActivePracticeQueue) => void;
@@ -93,20 +104,23 @@ export const useAppStore = create<AppState>()(
       setAutoPronounceOnComplete: (autoPronounceOnComplete) => set({ autoPronounceOnComplete }),
       setSpeechRate: (speechRate) => set({ speechRate: Math.max(0.7, Math.min(1.4, speechRate)) }),
       setErrorBehavior: (errorBehavior) => set({ errorBehavior }),
-      setLearningMode: (learningMode) =>
-        set((state) => ({
-          learningMode,
-          dictationEnabled: learningMode === 'typing' ? true : state.dictationEnabled,
-        })),
+      setLearningMode: (learningMode) => set({ learningMode }),
       setDictationEnabled: (dictationEnabled) => set({ dictationEnabled }),
       setDictationHintLevel: (dictationHintLevel) => set({ dictationHintLevel }),
       setFirstLetterHint: (firstLetterHint) => set({ firstLetterHint }),
       setDictationShuffle: (dictationShuffle) => set({ dictationShuffle }),
       setShowTranslation: (showTranslation) => set({ showTranslation }),
+      setClozeShowTranslation: (clozeShowTranslation) => set({ clozeShowTranslation }),
       setShowSentences: (showSentences) => set({ showSentences }),
       setShowPhonetic: (showPhonetic) => set({ showPhonetic }),
       setMistakeGraduateStreak: (mistakeGraduateStreak) =>
         set({ mistakeGraduateStreak: Math.max(1, Math.min(5, Math.round(mistakeGraduateStreak))) }),
+      setSchedulerAlgorithm: (schedulerAlgorithm) => set({ schedulerAlgorithm }),
+      setFsrsTargetRetention: (fsrsTargetRetention) =>
+        set({ fsrsTargetRetention: Math.max(0.75, Math.min(0.97, Number(fsrsTargetRetention))) }),
+      setDailyReviewLimit: (dailyReviewLimit) =>
+        set({ dailyReviewLimit: Math.max(0, Math.min(500, Math.round(dailyReviewLimit))) }),
+      setEnableReviewFuzz: (enableReviewFuzz) => set({ enableReviewFuzz }),
       setActiveBook: (activeBookId, chapterIndex = 0) =>
         set({
           activeBookId,
@@ -159,9 +173,14 @@ export const useAppStore = create<AppState>()(
           firstLetterHint: s.firstLetterHint,
           dictationShuffle: s.dictationShuffle,
           showTranslation: s.showTranslation,
+          clozeShowTranslation: s.clozeShowTranslation,
           showSentences: s.showSentences,
           showPhonetic: s.showPhonetic,
           mistakeGraduateStreak: s.mistakeGraduateStreak,
+          schedulerAlgorithm: s.schedulerAlgorithm,
+          fsrsTargetRetention: s.fsrsTargetRetention,
+          dailyReviewLimit: s.dailyReviewLimit,
+          enableReviewFuzz: s.enableReviewFuzz,
           activeBookId: s.activeBookId,
           activeChapterIndex: s.activeChapterIndex,
         };
@@ -185,9 +204,14 @@ export const useAppStore = create<AppState>()(
         firstLetterHint: state.firstLetterHint,
         dictationShuffle: state.dictationShuffle,
         showTranslation: state.showTranslation,
+        clozeShowTranslation: state.clozeShowTranslation,
         showSentences: state.showSentences,
         showPhonetic: state.showPhonetic,
         mistakeGraduateStreak: state.mistakeGraduateStreak,
+        schedulerAlgorithm: state.schedulerAlgorithm,
+        fsrsTargetRetention: state.fsrsTargetRetention,
+        dailyReviewLimit: state.dailyReviewLimit,
+        enableReviewFuzz: state.enableReviewFuzz,
         activeBookId: state.activeBookId,
         activeChapterIndex: state.activeChapterIndex,
       }),

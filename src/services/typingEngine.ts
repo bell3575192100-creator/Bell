@@ -122,6 +122,21 @@ export function isCharVisibleInDictation(
   return false;
 }
 
+/**
+ * Determine whether pressing Space in repeat copy-typing mode ("跟打巩固") should advance
+ * to the next word rather than being treated as an in-phrase space character.
+ */
+export function canAdvanceCopyTypingWithSpace(
+  target: string,
+  typed: string,
+  repeatCount: number,
+  justCompleted: boolean,
+): boolean {
+  if (justCompleted || typed.length === 0) return true;
+  if (target.includes(' ')) return false;
+  return repeatCount > 0;
+}
+
 export function shuffleArray<T>(items: T[]): T[] {
   const arr = [...items];
   for (let i = arr.length - 1; i > 0; i--) {

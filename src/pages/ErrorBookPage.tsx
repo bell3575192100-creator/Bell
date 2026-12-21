@@ -105,7 +105,7 @@ export const ErrorBookPage: React.FC = () => {
             </span>
           </h1>
           <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-            跟打与默写中拼写出错的词条会自动收录，连续答对{' '}
+            默写、例句挖空、看英选汉与闯关中出错的词条会自动收录（跟打巩固仅作纯打字，不记录错题），连续答对{' '}
             <strong className="text-slate-800 dark:text-slate-200">{mistakeGraduateStreak}</strong>{' '}
             次后自动移出错题本。
           </p>

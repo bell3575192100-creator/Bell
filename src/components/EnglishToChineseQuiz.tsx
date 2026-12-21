@@ -12,8 +12,10 @@ import {
   XCircle,
 } from 'lucide-react';
 import type { AccentType } from '@/types';
+import type { ConfusableWordItem } from '@/services/confusableService';
 import type { QuizChoice, QuizQuestion } from '@/services/quizEngine';
 import type { PlatformShortcuts } from '@/utils/platform';
+import { ConfusableWordsSection } from '@/components/ConfusableWordsSection';
 import { speechManager } from '@/services/speechManager';
 
 interface Props {
@@ -31,6 +33,8 @@ interface Props {
   shortcuts: PlatformShortcuts;
   showPhonetic: boolean;
   showSentences: boolean;
+  confusableWords?: ConfusableWordItem[];
+  modeBadge?: string;
   onSelectChoice: (choice: QuizChoice) => void;
   onDontKnow: () => void;
   onNextNow: () => void;
@@ -60,6 +64,8 @@ export const EnglishToChineseQuiz: React.FC<Props> = ({
   shortcuts,
   showPhonetic,
   showSentences,
+  confusableWords = [],
+  modeBadge = '看英选汉',
   onSelectChoice,
   onDontKnow,
   onNextNow,
@@ -116,16 +122,29 @@ export const EnglishToChineseQuiz: React.FC<Props> = ({
           <DirIcon className="h-3.5 w-3.5" />
         </span>
 
-        <span
-          className={`min-w-0 flex-1 text-sm leading-relaxed ${
-            showAsCorrect
-              ? 'font-semibold text-emerald-900 dark:text-emerald-200'
-              : showAsWrong
-                ? 'font-medium text-rose-900 dark:text-rose-200'
-                : 'text-slate-700 dark:text-slate-200'
-          }`}
-        >
-          {choice.text}
+        <span className="min-w-0 flex-1">
+          <span
+            className={`block text-sm leading-relaxed ${
+              showAsCorrect
+                ? 'font-semibold text-emerald-900 dark:text-emerald-200'
+                : showAsWrong
+                  ? 'font-medium text-rose-900 dark:text-rose-200'
+                  : 'text-slate-700 dark:text-slate-200'
+            }`}
+          >
+            {choice.text}
+          </span>
+          {answered && choice.isConfusable && choice.sourceWord && (
+            <span
+              className={`mt-1 inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                showAsWrong
+                  ? 'bg-rose-100 text-rose-700 dark:bg-rose-900/70 dark:text-rose-200'
+                  : 'bg-amber-100/90 text-amber-800 dark:bg-amber-950/80 dark:text-amber-300'
+              }`}
+            >
+              形近干扰 · <span className="font-mono font-semibold">{choice.sourceWord}</span>
+            </span>
+          )}
         </span>
 
         {showAsCorrect && (
@@ -147,7 +166,7 @@ export const EnglishToChineseQuiz: React.FC<Props> = ({
           {currentIdx + 1} / {totalWords}
         </span>
         <span className="rounded-full bg-indigo-50 dark:bg-indigo-950/70 px-2 py-0.5 text-[11px] font-medium text-indigo-600 dark:text-indigo-300">
-          看英选汉
+          {modeBadge}
         </span>
         {entry.entryType === 'phrase' && (
           <span className="rounded-full bg-amber-100/80 dark:bg-amber-950/70 px-2 py-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-300">
@@ -355,6 +374,15 @@ export const EnglishToChineseQuiz: React.FC<Props> = ({
                     </div>
                   ))}
               </div>
+            )}
+            {/* Confusable Words Discrimination revealed after answering */}
+            {confusableWords.length > 0 && (
+              <ConfusableWordsSection
+                items={confusableWords}
+                accent={accent}
+                speechRate={speechRate}
+                compact
+              />
             )}
           </div>
         )}

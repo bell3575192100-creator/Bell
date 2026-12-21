@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   calculateAccuracy,
   calculateWpm,
+  canAdvanceCopyTypingWithSpace,
   createInitialTypingState,
   evaluateKeystroke,
   isCharVisibleInDictation,
@@ -56,5 +57,19 @@ describe('typingEngine', () => {
     expect(calculateWpm(250, 60_000)).toBe(50);
     expect(calculateAccuracy(95, 100)).toBe(95);
     expect(calculateAccuracy(0, 0)).toBe(100);
+  });
+
+  it('handles Space-to-advance safely for single words and multi-word phrases in copy-typing mode', () => {
+    // Single word: advances when empty, right after completion, or after >= 1 completed repeat
+    expect(canAdvanceCopyTypingWithSpace('resilience', '', 0, false)).toBe(true);
+    expect(canAdvanceCopyTypingWithSpace('resilience', 'resilience', 1, true)).toBe(true);
+    expect(canAdvanceCopyTypingWithSpace('resilience', 're', 1, false)).toBe(true);
+    expect(canAdvanceCopyTypingWithSpace('resilience', 're', 0, false)).toBe(false);
+
+    // Multi-word phrase: mid-phrase Space types the phrase space; only empty or just-completed advances
+    expect(canAdvanceCopyTypingWithSpace('look forward to', 'look', 0, false)).toBe(false);
+    expect(canAdvanceCopyTypingWithSpace('look forward to', 'look', 2, false)).toBe(false);
+    expect(canAdvanceCopyTypingWithSpace('look forward to', '', 2, false)).toBe(true);
+    expect(canAdvanceCopyTypingWithSpace('look forward to', 'look forward to', 1, true)).toBe(true);
   });
 });

@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
+  BookOpenText,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -15,20 +16,29 @@ import {
   ListChecks,
   Pencil,
   PlusCircle,
+  Repeat,
   RotateCcw,
   Shuffle,
   SkipForward,
+  Trophy,
   Type,
   Volume2,
   VolumeX,
   X,
 } from 'lucide-react';
 import { useLiveQuery } from 'dexie-react-hooks';
-import { db, normalizeWordKey, recordDailyPractice, updateChapterName } from '@/db/database';
+import {
+  db,
+  markChapterChallengeCleared,
+  normalizeWordKey,
+  recordDailyPractice,
+  updateChapterName,
+} from '@/db/database';
 import { UNPRACTICED_CHAPTER_INDEX, useAppStore } from '@/stores/useAppStore';
 import {
   calculateAccuracy,
   calculateWpm,
+  canAdvanceCopyTypingWithSpace,
   createInitialTypingState,
   evaluateKeystroke,
   shuffleArray,
@@ -37,7 +47,9 @@ import {
 import { soundManager } from '@/services/soundManager';
 import { speechManager } from '@/services/speechManager';
 import {
+  COPY_REVIEW_REQUIRED_COUNT,
   didWordFailAttempt,
+  isDueForReview,
   isWordPracticed,
   recordWordOutcome,
   undoMistakeAndAdvanceProgress,
@@ -52,10 +64,23 @@ import type { DictationHintLevel, WordEntry } from '@/types';
 import {
   buildEnglishToChineseQuestion,
   type QuizChoice,
+  type QuizQuestion,
 } from '@/services/quizEngine';
+import { findConfusableWords, type ConfusableWordItem } from '@/services/confusableService';
+import {
+  buildClozeTask,
+  buildClozeTaskSync,
+  type ClozeSentenceTask,
+} from '@/services/clozeEngine';
 import { WordDisplay } from '@/components/WordDisplay';
 import { WordDetailsCard } from '@/components/WordDetailsCard';
 import { EnglishToChineseQuiz } from '@/components/EnglishToChineseQuiz';
+import { ClozePracticeStage } from '@/components/ClozePracticeStage';
+import {
+  ChallengeIntermissionCard,
+  ChallengeStageBanner,
+  type ChallengePhase,
+} from '@/components/ChallengeStageBanner';
 import {
   SessionSummaryModal,
   type SessionResultSummary,
@@ -100,6 +125,8 @@ export const TypingPage: React.FC = () => {
     setDictationShuffle,
     showTranslation,
     setShowTranslation,
+    clozeShowTranslation,
+    setClozeShowTranslation,
     showSentences,
     setShowSentences,
     showPhonetic,
@@ -132,7 +159,10 @@ export const TypingPage: React.FC = () => {
   );
   const bookWords = bookWordsRaw ?? [];
   const bookWordsLoaded = bookWordsRaw !== undefined;
+  const isCopyTypingTab = learningMode === 'copy-typing';
   const isQuizMode = learningMode === 'en-to-zh';
+  const isClozeMode = learningMode === 'cloze';
+  const isChallengeMode = learningMode === 'challenge';
 
   const allDbWordsRaw = useLiveQuery(() => db.words.limit(300).toArray(), [], []);
   const bookWordsRef = useRef<WordEntry[]>([]);
@@ -202,6 +232,36 @@ export const TypingPage: React.FC = () => {
   const [quizRevealedUnknown, setQuizRevealedUnknown] = useState(false);
   const [quizAnsweredCount, setQuizAnsweredCount] = useState(0);
   const [quizCorrectCount, setQuizCorrectCount] = useState(0);
+  const [currentQuizQuestion, setCurrentQuizQuestion] = useState<QuizQuestion | null>(null);
+
+  // Confusable words & Cloze sentence state
+  const [currentConfusables, setCurrentConfusables] = useState<ConfusableWordItem[]>([]);
+  const [currentClozeTask, setCurrentClozeTask] = useState<ClozeSentenceTask | null>(null);
+
+  // Challenge mode two-stage state machine
+  const [challengePhase, setChallengePhase] = useState<ChallengePhase>('stage1-quiz');
+  const [challengeChapterWords, setChallengeChapterWords] = useState<WordEntry[]>([]);
+  const [challengeWeakWords, setChallengeWeakWords] = useState<WordEntry[]>([]);
+  const [challengeStage1Accuracy, setChallengeStage1Accuracy] = useState(100);
+  const [challengeStage1DurationMs, setChallengeStage1DurationMs] = useState(0);
+
+  const isActiveQuizStage = isQuizMode || (isChallengeMode && challengePhase === 'stage1-quiz');
+  const isActiveClozeStage = isClozeMode;
+  const isChallengeStage2 = isChallengeMode && challengePhase === 'stage2-dictation';
+  const effectiveDictationEnabled = isCopyTypingTab
+    ? false
+    : isChallengeStage2 || isActiveClozeStage
+      ? true
+      : dictationEnabled;
+  const isCopyTypingMode =
+    isCopyTypingTab || (!isActiveQuizStage && !isActiveClozeStage && !effectiveDictationEnabled);
+  const isRepeatCopyMode = isCopyTypingTab;
+
+  // Repeat copy-typing state (allow typing the same word many times; press Space to advance)
+  const [wordRepeatCount, setWordRepeatCount] = useState(0);
+  const [totalRepeatCount, setTotalRepeatCount] = useState(0);
+  const [copyRepeatFlash, setCopyRepeatFlash] = useState(false);
+  const [justCompletedReviewWordId, setJustCompletedReviewWordId] = useState<string | null>(null);
 
   // Live session stats
   const [startedAt, setStartedAt] = useState<number | null>(null);
@@ -218,6 +278,8 @@ export const TypingPage: React.FC = () => {
   const [chapterNameDraft, setChapterNameDraft] = useState('');
 
   const errorResetTimerRef = useRef<number | null>(null);
+  const copyRepeatFlashTimerRef = useRef<number | null>(null);
+  const copyWordRecordedRef = useRef(false);
   const toastTimerRef = useRef<number | null>(null);
   const advanceTimerRef = useRef<number | null>(null);
   const advanceGenRef = useRef(0);
@@ -228,8 +290,18 @@ export const TypingPage: React.FC = () => {
   const peekBeforeCurrentAltRef = useRef(false);
   const quizWaitingManualSpaceRef = useRef(false);
   const transitioningRef = useRef(false);
+  const wordShownAtRef = useRef<number>(Date.now());
+  const firstActionLatencyRef = useRef<number | undefined>(undefined);
 
   const effectiveFirstLetterHint = firstLetterHint || dictationHintLevel === 'first-letter';
+
+  const clearCopyRepeatFlash = useCallback(() => {
+    if (copyRepeatFlashTimerRef.current) {
+      window.clearTimeout(copyRepeatFlashTimerRef.current);
+      copyRepeatFlashTimerRef.current = null;
+    }
+    setCopyRepeatFlash(false);
+  }, []);
 
   const clearPendingAdvance = useCallback(() => {
     advanceGenRef.current += 1;
@@ -291,8 +363,9 @@ export const TypingPage: React.FC = () => {
     return () => {
       stopEavesdrop(true);
       clearPendingAdvance();
+      clearCopyRepeatFlash();
     };
-  }, [stopEavesdrop, clearPendingAdvance]);
+  }, [stopEavesdrop, clearPendingAdvance, clearCopyRepeatFlash]);
 
   // Rebuild session words whenever chapter, book, custom queue, shuffle, dictation toggle, or explicit restart changes.
   // For "未练单词", snapshot unpracticedWords on session start so practicing words updates the badge count live
@@ -309,7 +382,12 @@ export const TypingPage: React.FC = () => {
         : chapterWords;
 
     clearPendingAdvance();
+    clearCopyRepeatFlash();
     setWordCompleted(false);
+    setWordRepeatCount(0);
+    setTotalRepeatCount(0);
+    setJustCompletedReviewWordId(null);
+    copyWordRecordedRef.current = false;
     if (!baseWords || baseWords.length === 0) {
       setSessionWords([]);
       setCurrentIdx(0);
@@ -317,10 +395,18 @@ export const TypingPage: React.FC = () => {
       return;
     }
     const list =
-      (dictationEnabled || isQuizMode) && dictationShuffle ? shuffleArray(baseWords) : [...baseWords];
+      (dictationEnabled || isCopyTypingTab || isQuizMode || isClozeMode || isChallengeMode) && dictationShuffle
+        ? shuffleArray(baseWords)
+        : [...baseWords];
     setSessionWords(list);
+    setChallengeChapterWords(list);
+    setChallengePhase('stage1-quiz');
+    setChallengeWeakWords([]);
+    setChallengeStage1Accuracy(100);
+    setChallengeStage1DurationMs(0);
     setCurrentIdx(0);
-    setTypingState(createInitialTypingState(list[0].word));
+    const firstTarget = isClozeMode ? buildClozeTaskSync(list[0], {}).blankTarget : list[0].word;
+    setTypingState(createInitialTypingState(firstTarget));
     setStartedAt(null);
     setElapsedMs(0);
     setCorrectChars(0);
@@ -349,20 +435,84 @@ export const TypingPage: React.FC = () => {
     progressLoaded,
     chapterWords,
     learningMode,
+    isCopyTypingTab,
     isQuizMode,
+    isClozeMode,
+    isChallengeMode,
     dictationEnabled,
     dictationShuffle,
     sessionNonce,
     clearPendingAdvance,
+    clearCopyRepeatFlash,
   ]);
 
   const currentWord = sessionWords[currentIdx] ?? null;
 
-  const currentQuizQuestion = useMemo(() => {
-    if (!isQuizMode || !currentWord) return null;
+  // Reset per-word first-key reaction timer whenever the active word or stage changes
+  useEffect(() => {
+    wordShownAtRef.current = Date.now();
+    firstActionLatencyRef.current = undefined;
+  }, [currentWord?.id, currentIdx, learningMode, challengePhase, sessionNonce]);
+
+  // Async non-blocking lookup of confusable words (and quiz question generation with confusable distractors)
+  useEffect(() => {
+    let cancelled = false;
+    if (!currentWord) {
+      setCurrentConfusables([]);
+      setCurrentQuizQuestion(null);
+      return;
+    }
+
     const primaryPool = bookWordsRef.current.length >= 4 ? bookWordsRef.current : sessionWords;
-    return buildEnglishToChineseQuestion(currentWord, primaryPool, allDbWordsRef.current, 4);
-  }, [isQuizMode, currentWord?.id, currentIdx, sessionNonce, sessionWords]);
+    if (isActiveQuizStage) {
+      setCurrentQuizQuestion(null);
+    }
+
+    void findConfusableWords(currentWord, bookWordsRef.current, { limit: 4 }).then((items) => {
+      if (cancelled) return;
+      setCurrentConfusables(items);
+      if (isActiveQuizStage) {
+        setCurrentQuizQuestion(
+          buildEnglishToChineseQuestion(currentWord, primaryPool, allDbWordsRef.current, 4, items),
+        );
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [currentWord?.id, currentIdx, sessionNonce, isActiveQuizStage, challengePhase, activeBook?.id]);
+
+  // Build Cloze sentence task (immediate sync fallback + async lemma-enhanced upgrade)
+  useEffect(() => {
+    let cancelled = false;
+    if (!isActiveClozeStage || !currentWord) {
+      setCurrentClozeTask(null);
+      return;
+    }
+
+    const syncTask = buildClozeTaskSync(currentWord, {});
+    setCurrentClozeTask(syncTask);
+    setTypingState((prev) =>
+      prev.typed === '' && prev.target !== syncTask.blankTarget
+        ? createInitialTypingState(syncTask.blankTarget)
+        : prev,
+    );
+
+    void buildClozeTask(currentWord).then((task) => {
+      if (cancelled) return;
+      setCurrentClozeTask(task);
+      setTypingState((prev) =>
+        prev.typed === '' && prev.target !== task.blankTarget
+          ? createInitialTypingState(task.blankTarget)
+          : prev,
+      );
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isActiveClozeStage, currentWord?.id, currentIdx, sessionNonce]);
 
   // Live elapsed clock while session is active
   useEffect(() => {
@@ -376,9 +526,15 @@ export const TypingPage: React.FC = () => {
   // Auto-pronounce when switching to a new word
   useEffect(() => {
     if (!currentWord || summary || !pronunciationEnabled) return;
-    if (autoPronounceOnNew || (dictationEnabled && dictationHintLevel === 'audio-only')) {
+    if (isChallengeMode && (challengePhase === 'intermission' || challengePhase === 'cleared')) return;
+    if (
+      autoPronounceOnNew ||
+      (effectiveDictationEnabled && !isActiveClozeStage && dictationHintLevel === 'audio-only')
+    ) {
+      const speakText =
+        isActiveClozeStage && currentClozeTask ? currentClozeTask.blankTarget : currentWord.word;
       const timer = window.setTimeout(() => {
-        void speechManager.speak(currentWord.word, { accent, rate: speechRate });
+        void speechManager.speak(speakText, { accent, rate: speechRate });
       }, 90);
       return () => window.clearTimeout(timer);
     }
@@ -388,7 +544,11 @@ export const TypingPage: React.FC = () => {
     sessionNonce,
     pronunciationEnabled,
     autoPronounceOnNew,
-    dictationEnabled,
+    effectiveDictationEnabled,
+    isActiveClozeStage,
+    isChallengeMode,
+    challengePhase,
+    currentClozeTask?.blankTarget,
     dictationHintLevel,
     accent,
     speechRate,
@@ -421,21 +581,35 @@ export const TypingPage: React.FC = () => {
       finalGraduated: number,
       finalCorrectUnits: number,
       finalTotalUnits: number,
+      finalTotalRepetitions?: number,
     ) => {
       const finalDuration = startedAt ? Math.max(1000, Date.now() - startedAt) : 1000;
-      const finalWpm = isQuizMode ? 0 : calculateWpm(finalCorrectUnits, finalDuration);
+      const finalWpm = isActiveQuizStage ? 0 : calculateWpm(finalCorrectUnits, finalDuration);
       const finalAccuracy = calculateAccuracy(finalCorrectUnits, finalTotalUnits);
 
       soundManager.playComplete(feedbackSoundEnabled, soundVolume);
 
-      const mistakeList = Object.values(finalMistakes);
+      const mistakeList = isCopyTypingMode ? [] : Object.values(finalMistakes);
       await recordDailyPractice({
         practicedDelta: sessionWords.length,
-        correctDelta: Math.max(0, sessionWords.length - mistakeList.length),
-        mistakeDelta: mistakeList.length,
+        correctDelta: isCopyTypingMode
+          ? sessionWords.length
+          : Math.max(0, sessionWords.length - mistakeList.length),
+        mistakeDelta: isCopyTypingMode ? 0 : mistakeList.length,
         durationMsDelta: finalDuration,
         sessionWpm: finalWpm > 0 ? finalWpm : undefined,
       });
+
+      const isChallengeFinish = isChallengeMode && challengePhase === 'stage2-dictation';
+      if (isChallengeFinish) {
+        setChallengePhase('cleared');
+        if (!practiceQueue && !isUnpracticedMode && activeBook) {
+          await markChapterChallengeCleared(activeBook.id, safeChapterIdx, {
+            stage1Accuracy: challengeStage1Accuracy,
+            stage2Accuracy: finalAccuracy,
+          });
+        }
+      }
 
       const title = practiceQueue
         ? practiceQueue.title
@@ -445,25 +619,60 @@ export const TypingPage: React.FC = () => {
             : `${activeBook.name} · ${getChapterDisplayName(safeChapterIdx, activeBook.chapterNames)}`
           : '练习完成';
 
+      const sessionMode: SessionResultSummary['sessionMode'] = isChallengeFinish
+        ? 'challenge'
+        : isActiveClozeStage
+          ? 'cloze'
+          : isActiveQuizStage
+            ? 'en-to-zh'
+            : isRepeatCopyMode
+              ? 'copy-typing'
+              : dictationEnabled
+                ? 'dictation'
+                : 'typing';
+
       setSummary({
         title,
-        isDictation: !isQuizMode && dictationEnabled,
-        sessionMode: isQuizMode ? 'en-to-zh' : dictationEnabled ? 'dictation' : 'typing',
+        isDictation: !isActiveQuizStage && effectiveDictationEnabled,
+        isPureTyping: isCopyTypingMode,
+        totalRepetitions: isRepeatCopyMode
+          ? (finalTotalRepetitions ?? totalRepeatCount)
+          : undefined,
+        sessionMode,
         totalWords: sessionWords.length,
-        correctWords: isQuizMode ? finalCorrectUnits : Math.max(0, sessionWords.length - mistakeList.length),
+        correctWords: isCopyTypingMode
+          ? sessionWords.length
+          : isActiveQuizStage
+            ? finalCorrectUnits
+            : Math.max(0, sessionWords.length - mistakeList.length),
         wpm: finalWpm,
-        accuracy: finalAccuracy,
-        durationMs: finalDuration,
+        accuracy: isCopyTypingMode ? 100 : finalAccuracy,
+        stage1Accuracy: isChallengeFinish ? challengeStage1Accuracy : undefined,
+        stage2Accuracy: isChallengeFinish ? finalAccuracy : undefined,
+        durationMs: isChallengeFinish ? finalDuration + challengeStage1DurationMs : finalDuration,
         mistakeWords: mistakeList,
-        peekedWordIds: finalPeekedIds,
+        peekedWordIds: isCopyTypingMode ? [] : finalPeekedIds,
         graduatedCount: finalGraduated,
-        canEnterDictation: (isQuizMode || !dictationEnabled) && sessionWords.length > 0,
+        canEnterDictation:
+          !isChallengeFinish &&
+          !isActiveClozeStage &&
+          (isActiveQuizStage || !effectiveDictationEnabled) &&
+          sessionWords.length > 0,
         hasNextChapter: !practiceQueue && !isUnpracticedMode && safeChapterIdx + 1 < totalChapters,
       });
     },
     [
       startedAt,
-      isQuizMode,
+      isActiveQuizStage,
+      isActiveClozeStage,
+      isChallengeMode,
+      challengePhase,
+      challengeStage1Accuracy,
+      challengeStage1DurationMs,
+      effectiveDictationEnabled,
+      isCopyTypingMode,
+      isRepeatCopyMode,
+      totalRepeatCount,
       feedbackSoundEnabled,
       soundVolume,
       sessionWords.length,
@@ -474,6 +683,43 @@ export const TypingPage: React.FC = () => {
       dictationEnabled,
       totalChapters,
     ],
+  );
+
+  const startChallengeStage2 = useCallback(
+    (onlyWeak: boolean) => {
+      clearPendingAdvance();
+      speechManager.stop();
+      const weakIds = new Set(challengeWeakWords.map((w) => w.id));
+      let stage2List: WordEntry[];
+      if (onlyWeak && challengeWeakWords.length > 0) {
+        stage2List = [...challengeWeakWords];
+      } else {
+        const rest = challengeChapterWords.filter((w) => !weakIds.has(w.id));
+        stage2List = [
+          ...challengeWeakWords,
+          ...(dictationShuffle ? shuffleArray(rest) : rest),
+        ];
+      }
+      if (stage2List.length === 0) return;
+
+      setSessionWords(stage2List);
+      setCurrentIdx(0);
+      setTypingState(createInitialTypingState(stage2List[0].word));
+      setStartedAt(null);
+      setElapsedMs(0);
+      setCorrectChars(0);
+      setTotalKeystrokes(0);
+      setErrorKeystrokes(0);
+      setPeekedWordIds([]);
+      setPeeking(false);
+      setCurrentWordPeeked(false);
+      setWordCompleted(false);
+      wordUsedPeekRef.current = false;
+      peekBeforeCurrentAltRef.current = false;
+      transitioningRef.current = false;
+      setChallengePhase('stage2-dictation');
+    },
+    [clearPendingAdvance, challengeWeakWords, challengeChapterWords, dictationShuffle],
   );
 
   const advanceToNextWord = useCallback(
@@ -500,14 +746,16 @@ export const TypingPage: React.FC = () => {
 
       // Always pronounce the completed word (even when pre-typing pronunciation is muted)
       // and wait for max(2s, actual audio duration) before advancing.
-      const audioPromise = speechManager.speakAndWait(completedEntry.word, {
+      const speakTarget =
+        isActiveClozeStage && currentClozeTask ? currentClozeTask.blankTarget : completedEntry.word;
+      const audioPromise = speechManager.speakAndWait(speakTarget, {
         accent,
         rate: speechRate,
       });
 
-      const usedPeek = wordUsedPeekRef.current;
-      const effectiveHadError = didWordFailAttempt(hadError, usedPeek);
-      if (usedPeek && !hadError) {
+      const usedPeek = isCopyTypingMode ? false : wordUsedPeekRef.current;
+      const effectiveHadError = didWordFailAttempt(hadError, usedPeek, isCopyTypingMode);
+      if (!isCopyTypingMode && usedPeek && !hadError) {
         setErrorKeystrokes((c) => c + 1);
       }
 
@@ -517,10 +765,15 @@ export const TypingPage: React.FC = () => {
           word: completedEntry.word,
           bookId: completedEntry.bookId,
           hadError: effectiveHadError,
-          wrongInput,
+          wrongInput: isCopyTypingMode ? undefined : wrongInput,
           graduateStreak: mistakeGraduateStreak,
-          isDictation: dictationEnabled,
+          isDictation: effectiveDictationEnabled,
+          isCloze: isActiveClozeStage,
+          isCopyTyping: isCopyTypingMode,
+          isReviewSession: practiceQueue?.mode === 'review',
+          skipMistakeBook: isCopyTypingMode && practiceQueue?.mode !== 'mistakes',
           usedPeek,
+          latencyMs: isCopyTypingMode ? undefined : firstActionLatencyRef.current,
         });
         if (res.graduatedFromMistakes) {
           nextGraduated += 1;
@@ -561,8 +814,13 @@ export const TypingPage: React.FC = () => {
             nextTotalKeys,
           );
         } else {
+          const nextEntry = sessionWords[nextIndex];
           setCurrentIdx(nextIndex);
-          setTypingState(createInitialTypingState(sessionWords[nextIndex].word));
+          setTypingState(
+            createInitialTypingState(
+              isActiveClozeStage ? buildClozeTaskSync(nextEntry, {}).blankTarget : nextEntry.word,
+            ),
+          );
           setPeeking(false);
           setCurrentWordPeeked(false);
           wordUsedPeekRef.current = false;
@@ -583,7 +841,11 @@ export const TypingPage: React.FC = () => {
       mistakeGraduateStreak,
       mistakeMap,
       peekedWordIds,
-      dictationEnabled,
+      effectiveDictationEnabled,
+      isCopyTypingMode,
+      practiceQueue?.mode,
+      isActiveClozeStage,
+      currentClozeTask,
       pronunciationEnabled,
       accent,
       speechRate,
@@ -597,13 +859,21 @@ export const TypingPage: React.FC = () => {
 
   const handleQuizAnswer = useCallback(
     async (choice: QuizChoice | null) => {
-      if (!isQuizMode || !currentWord || !currentQuizQuestion || transitioningRef.current || summary) {
+      if (
+        !isActiveQuizStage ||
+        !currentWord ||
+        !currentQuizQuestion ||
+        transitioningRef.current ||
+        summary
+      ) {
         return;
       }
       soundManager.unlock();
+      const nowTs = Date.now();
       if (!startedAt) {
-        setStartedAt(Date.now());
+        setStartedAt(nowTs);
       }
+      const latencyMs = Math.max(100, nowTs - wordShownAtRef.current);
 
       transitioningRef.current = true;
       clearPendingAdvance();
@@ -631,6 +901,16 @@ export const TypingPage: React.FC = () => {
         void speechManager.speak(currentWord.word, { accent, rate: speechRate });
       }
 
+      // In Challenge Stage 1, track wrong/unknown/hesitant words as Stage 1 weak words
+      const isWeakInStage1 = !isCorrect || latencyMs > 4500;
+      const nextWeakWords =
+        isChallengeMode && isWeakInStage1 && !challengeWeakWords.some((w) => w.id === currentWord.id)
+          ? [...challengeWeakWords, currentWord]
+          : challengeWeakWords;
+      if (nextWeakWords !== challengeWeakWords) {
+        setChallengeWeakWords(nextWeakWords);
+      }
+
       let nextGraduated = graduatedCount;
       try {
         const res = await recordWordOutcome({
@@ -640,7 +920,9 @@ export const TypingPage: React.FC = () => {
           wrongInput: choice && !isCorrect ? choice.text : undefined,
           graduateStreak: mistakeGraduateStreak,
           isDictation: false,
+          isQuiz: true,
           usedPeek: false,
+          latencyMs,
         });
         if (res.graduatedFromMistakes) {
           nextGraduated += 1;
@@ -665,7 +947,16 @@ export const TypingPage: React.FC = () => {
         setQuizSelectedId(null);
         setQuizRevealedUnknown(false);
         if (nextIndex >= sessionWords.length) {
-          void finishSession(nextMistakes, [], nextGraduated, nextCorrect, nextAnswered);
+          if (isChallengeMode && challengePhase === 'stage1-quiz') {
+            const s1Acc = calculateAccuracy(nextCorrect, nextAnswered);
+            const s1Dur = startedAt ? Math.max(1000, Date.now() - startedAt) : 1000;
+            setChallengeStage1Accuracy(s1Acc);
+            setChallengeStage1DurationMs(s1Dur);
+            setChallengePhase('intermission');
+            soundManager.playComplete(feedbackSoundEnabled, soundVolume);
+          } else {
+            void finishSession(nextMistakes, [], nextGraduated, nextCorrect, nextAnswered);
+          }
         } else {
           setCurrentIdx(nextIndex);
         }
@@ -687,7 +978,10 @@ export const TypingPage: React.FC = () => {
       }
     },
     [
-      isQuizMode,
+      isActiveQuizStage,
+      isChallengeMode,
+      challengePhase,
+      challengeWeakWords,
       currentWord,
       currentQuizQuestion,
       summary,
@@ -709,27 +1003,126 @@ export const TypingPage: React.FC = () => {
     ],
   );
 
+  const advanceRepeatCopyWord = useCallback(() => {
+    if (!currentWord || summary) return;
+    clearCopyRepeatFlash();
+    speechManager.stop();
+    const nextIndex = currentIdx + 1;
+    if (nextIndex >= sessionWords.length) {
+      void finishSession(
+        {},
+        [],
+        graduatedCount,
+        correctChars,
+        Math.max(correctChars, totalKeystrokes),
+        totalRepeatCount,
+      );
+      return;
+    }
+    const nextEntry = sessionWords[nextIndex];
+    setCurrentIdx(nextIndex);
+    setTypingState(createInitialTypingState(nextEntry.word));
+    setWordRepeatCount(0);
+    setJustCompletedReviewWordId(null);
+    copyWordRecordedRef.current = false;
+  }, [
+    currentWord,
+    summary,
+    clearCopyRepeatFlash,
+    currentIdx,
+    sessionWords,
+    finishSession,
+    graduatedCount,
+    correctChars,
+    totalKeystrokes,
+    totalRepeatCount,
+  ]);
+
+  const handleRepeatCopyCompletion = useCallback(
+    async (completedEntry: WordEntry) => {
+      clearCopyRepeatFlash();
+      if (pronunciationEnabled) {
+        void speechManager.speak(completedEntry.word, { accent, rate: speechRate });
+      }
+      setWordRepeatCount((c) => c + 1);
+      setTotalRepeatCount((c) => c + 1);
+      setCopyRepeatFlash(true);
+
+      copyWordRecordedRef.current = true;
+      try {
+        const res = await recordWordOutcome({
+          word: completedEntry.word,
+          bookId: completedEntry.bookId,
+          hadError: false,
+          graduateStreak: mistakeGraduateStreak,
+          isDictation: false,
+          isCopyTyping: true,
+          isReviewSession: practiceQueue?.mode === 'review',
+          skipMistakeBook: practiceQueue?.mode !== 'mistakes',
+          usedPeek: false,
+        });
+        if (res.reviewCompleted) {
+          setJustCompletedReviewWordId(completedEntry.id);
+          showToast(
+            `「${completedEntry.word}」已完成 ${COPY_REVIEW_REQUIRED_COUNT} 次跟打巩固，今日复习达标！`,
+          );
+        }
+        if (res.graduatedFromMistakes) {
+          setGraduatedCount((c) => c + 1);
+          showToast(`「${completedEntry.word}」连续答对达标，已移出错题本！`);
+        }
+      } catch {
+        // Non-blocking storage error
+      }
+
+      copyRepeatFlashTimerRef.current = window.setTimeout(() => {
+        copyRepeatFlashTimerRef.current = null;
+        setCopyRepeatFlash(false);
+        setTypingState(createInitialTypingState(completedEntry.word));
+      }, 320);
+    },
+    [
+      clearCopyRepeatFlash,
+      pronunciationEnabled,
+      accent,
+      speechRate,
+      mistakeGraduateStreak,
+      practiceQueue?.mode,
+      showToast,
+    ],
+  );
+
   const skipCurrentWord = useCallback(() => {
     if (!currentWord || summary) return;
+    if (isRepeatCopyMode) {
+      advanceRepeatCopyWord();
+      return;
+    }
     if (pendingAdvanceRef.current) {
       pendingAdvanceRef.current();
       return;
     }
     if (transitioningRef.current) return;
 
-    if (isQuizMode) {
+    if (isActiveQuizStage) {
       const nextIndex = currentIdx + 1;
       setQuizSelectedId(null);
       setQuizRevealedUnknown(false);
       if (nextIndex >= sessionWords.length) {
-        void finishSession(mistakeMap, [], graduatedCount, quizCorrectCount, quizAnsweredCount);
+        if (isChallengeMode && challengePhase === 'stage1-quiz') {
+          setChallengeStage1Accuracy(calculateAccuracy(quizCorrectCount, quizAnsweredCount));
+          setChallengeStage1DurationMs(startedAt ? Math.max(1000, Date.now() - startedAt) : 1000);
+          setChallengePhase('intermission');
+        } else {
+          void finishSession(mistakeMap, [], graduatedCount, quizCorrectCount, quizAnsweredCount);
+        }
       } else {
         setCurrentIdx(nextIndex);
       }
       return;
     }
 
-    const usedPeek = wordUsedPeekRef.current;
+    const usedPeek = isCopyTypingMode ? false : wordUsedPeekRef.current;
     const nextMistakes = usedPeek
       ? { ...mistakeMap, [currentWord.id]: currentWord }
       : mistakeMap;
@@ -751,7 +1144,8 @@ export const TypingPage: React.FC = () => {
         bookId: currentWord.bookId,
         hadError: true,
         graduateStreak: mistakeGraduateStreak,
-        isDictation: dictationEnabled,
+        isDictation: effectiveDictationEnabled,
+        isCloze: isActiveClozeStage,
         usedPeek: true,
       }).catch(() => {
         // Non-blocking storage error
@@ -763,7 +1157,12 @@ export const TypingPage: React.FC = () => {
       void finishSession(nextMistakes, nextPeekedIds, graduatedCount, correctChars, totalKeystrokes);
     } else {
       setCurrentIdx(nextIndex);
-      setTypingState(createInitialTypingState(sessionWords[nextIndex].word));
+      const nextEntry = sessionWords[nextIndex];
+      setTypingState(
+        createInitialTypingState(
+          isActiveClozeStage ? buildClozeTaskSync(nextEntry, {}).blankTarget : nextEntry.word,
+        ),
+      );
       setPeeking(false);
       setCurrentWordPeeked(false);
       wordUsedPeekRef.current = false;
@@ -779,8 +1178,15 @@ export const TypingPage: React.FC = () => {
     peekedWordIds,
     typingState.wordHadError,
     mistakeGraduateStreak,
-    dictationEnabled,
-    isQuizMode,
+    effectiveDictationEnabled,
+    isCopyTypingMode,
+    isRepeatCopyMode,
+    advanceRepeatCopyWord,
+    isActiveQuizStage,
+    isActiveClozeStage,
+    isChallengeMode,
+    challengePhase,
+    startedAt,
     quizCorrectCount,
     quizAnsweredCount,
     graduatedCount,
@@ -791,12 +1197,23 @@ export const TypingPage: React.FC = () => {
   // Global keyboard handler with full phrase space & shortcut isolation
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (summary || !currentWord) return;
+      if (summary) return;
+
+      // Challenge Intermission: Enter / Space immediately starts Stage 2 full chapter dictation
+      if (isChallengeMode && challengePhase === 'intermission') {
+        if ((e.key === 'Enter' || e.key === ' ' || e.code === 'Space') && !e.repeat) {
+          e.preventDefault();
+          startChallengeStage2(false);
+        }
+        return;
+      }
+
+      if (!currentWord) return;
 
       // During post-answer / post-word pause
       if (transitioningRef.current) {
-        if (isQuizMode && quizWaitingManualSpaceRef.current) {
-          // Wrong answer in quiz mode: MUST press Space manually to continue
+        if (isActiveQuizStage && quizWaitingManualSpaceRef.current) {
+          // Wrong answer in quiz / Challenge Stage 1: MUST press Space manually to continue
           if ((e.key === ' ' || e.code === 'Space') && !e.repeat && pendingAdvanceRef.current) {
             e.preventDefault();
             pendingAdvanceRef.current();
@@ -819,7 +1236,7 @@ export const TypingPage: React.FC = () => {
           return;
         }
 
-        if (isQuizMode) {
+        if (isActiveQuizStage) {
           if ((e.key === ' ' || e.code === 'Space' || e.key === 'Enter') && !e.repeat && pendingAdvanceRef.current) {
             e.preventDefault();
             pendingAdvanceRef.current();
@@ -829,7 +1246,11 @@ export const TypingPage: React.FC = () => {
           return;
         }
 
-        if ((e.key === 'Enter' || e.key === 'ArrowRight') && pendingAdvanceRef.current) {
+        if (
+          (e.key === 'Enter' || e.key === 'ArrowRight' || (isActiveClozeStage && (e.key === ' ' || e.code === 'Space'))) &&
+          !e.repeat &&
+          pendingAdvanceRef.current
+        ) {
           e.preventDefault();
           pendingAdvanceRef.current();
         }
@@ -850,8 +1271,8 @@ export const TypingPage: React.FC = () => {
 
       soundManager.unlock();
 
-      // Hold Alt alone in dictation mode to peek spelling (typing mode only)
-      if (!isQuizMode && e.key === 'Alt' && dictationEnabled) {
+      // Hold Alt alone in dictation / cloze / challenge-stage-2 mode to peek spelling
+      if (!isActiveQuizStage && e.key === 'Alt' && effectiveDictationEnabled) {
         if (!e.repeat) {
           peekBeforeCurrentAltRef.current = wordUsedPeekRef.current;
         }
@@ -861,11 +1282,14 @@ export const TypingPage: React.FC = () => {
         return;
       }
 
+      const audioWordText =
+        isActiveClozeStage && currentClozeTask ? currentClozeTask.blankTarget : currentWord.word;
+
       // Hold Command (macOS: Meta) / Ctrl (Windows: Control) when pronunciation is OFF to eavesdrop ("偷听")
       const isEavesdropModifier = shortcuts.isMac ? e.key === 'Meta' : e.key === 'Control';
       if (isEavesdropModifier && !pronunciationEnabled) {
         if (!e.repeat) {
-          startEavesdrop(currentWord.word, false);
+          startEavesdrop(audioWordText, false);
         }
         return;
       }
@@ -879,16 +1303,16 @@ export const TypingPage: React.FC = () => {
       if (e.key === 'Tab') {
         e.preventDefault();
         if (pronunciationEnabled) {
-          void speechManager.speak(currentWord.word, { accent, rate: speechRate });
+          void speechManager.speak(audioWordText, { accent, rate: speechRate });
         } else {
           showToast(`单词读音已关闭，按住 ${shortcuts.eavesdropKey} 可偷听读音`);
         }
         return;
       }
 
-      // English-to-Chinese Quiz keyboard controls:
+      // English-to-Chinese Quiz & Challenge Stage 1 keyboard controls:
       // ↑ (top=0), ← (left=1), → (right=2), ↓ (bottom=3) to select; 0 for don't know; Cmd/Ctrl+Enter to skip
-      if (isQuizMode) {
+      if (isActiveQuizStage) {
         if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
           e.preventDefault();
           skipCurrentWord();
@@ -932,7 +1356,11 @@ export const TypingPage: React.FC = () => {
           wordUsedPeekRef.current = false;
           setCurrentWordPeeked(false);
         }
-        setShowTranslation(!showTranslation);
+        if (isActiveClozeStage) {
+          setClozeShowTranslation(!clozeShowTranslation);
+        } else {
+          setShowTranslation(!showTranslation);
+        }
         return;
       }
 
@@ -946,6 +1374,7 @@ export const TypingPage: React.FC = () => {
       // Escape: reset current word input buffer
       if (e.key === 'Escape') {
         e.preventDefault();
+        clearCopyRepeatFlash();
         setTypingState((prev) => ({ ...prev, typed: '', hasError: false }));
         return;
       }
@@ -953,14 +1382,33 @@ export const TypingPage: React.FC = () => {
       // Ignore any other modifier shortcut (Cmd+C, Ctrl+R, etc.)
       if (e.ctrlKey || e.metaKey || e.altKey) return;
 
-      // Prevent browser scrolling when pressing Space during phrase typing
-      if (e.key === ' ') {
+      // In repeat copy-typing mode ("跟打巩固"), Space advances to the next word
+      // (while still allowing in-phrase spaces when typing multi-word phrases).
+      if (e.key === ' ' || e.code === 'Space') {
         e.preventDefault();
+        if (
+          isRepeatCopyMode &&
+          !e.repeat &&
+          canAdvanceCopyTypingWithSpace(
+            typingState.target,
+            typingState.typed,
+            wordRepeatCount,
+            copyRepeatFlash,
+          )
+        ) {
+          advanceRepeatCopyWord();
+          return;
+        }
       }
 
       // Backspace in 'block' mode allows manual correction
       if (e.key === 'Backspace') {
         e.preventDefault();
+        if (isRepeatCopyMode && copyRepeatFlash) {
+          clearCopyRepeatFlash();
+          setTypingState(createInitialTypingState(currentWord.word));
+          return;
+        }
         setTypingState((prev) => ({
           ...prev,
           typed: prev.typed.slice(0, -1),
@@ -976,15 +1424,30 @@ export const TypingPage: React.FC = () => {
       if (!startedAt) {
         setStartedAt(now);
       }
+      if (firstActionLatencyRef.current === undefined) {
+        firstActionLatencyRef.current = Math.max(100, now - wordShownAtRef.current);
+      }
 
-      const result = evaluateKeystroke(typingState, e.key, errorBehavior);
+      let activeTypingState = typingState;
+      if (isRepeatCopyMode && copyRepeatFlash) {
+        clearCopyRepeatFlash();
+        activeTypingState = createInitialTypingState(currentWord.word);
+      }
+
+      const result = evaluateKeystroke(activeTypingState, e.key, errorBehavior);
       if (result.outcome === 'ignored') return;
 
-      const nextTotalKeys = totalKeystrokes + 1;
-      setTotalKeystrokes(nextTotalKeys);
+      const nextTotalKeys = isCopyTypingMode
+        ? totalKeystrokes + (result.outcome === 'wrong' ? 0 : 1)
+        : totalKeystrokes + 1;
+      if (nextTotalKeys !== totalKeystrokes) {
+        setTotalKeystrokes(nextTotalKeys);
+      }
 
       if (result.outcome === 'wrong') {
-        setErrorKeystrokes((c) => c + 1);
+        if (!isCopyTypingMode) {
+          setErrorKeystrokes((c) => c + 1);
+        }
         setTypingState(result.nextState);
         setShakeKey((k) => k + 1);
         soundManager.playError(feedbackSoundEnabled, soundVolume);
@@ -1004,6 +1467,10 @@ export const TypingPage: React.FC = () => {
 
       if (result.outcome === 'complete') {
         soundManager.playCorrect(feedbackSoundEnabled, soundVolume);
+        if (isRepeatCopyMode) {
+          void handleRepeatCopyCompletion(currentWord);
+          return;
+        }
         const lastWrong = result.nextState.wrongAttempts[result.nextState.wrongAttempts.length - 1];
         void advanceToNextWord(
           currentWord,
@@ -1040,7 +1507,14 @@ export const TypingPage: React.FC = () => {
   }, [
     summary,
     currentWord,
-    dictationEnabled,
+    effectiveDictationEnabled,
+    isCopyTypingMode,
+    isRepeatCopyMode,
+    wordRepeatCount,
+    copyRepeatFlash,
+    clearCopyRepeatFlash,
+    advanceRepeatCopyWord,
+    handleRepeatCopyCompletion,
     pronunciationEnabled,
     shortcuts,
     startEavesdrop,
@@ -1049,6 +1523,8 @@ export const TypingPage: React.FC = () => {
     speechRate,
     showTranslation,
     setShowTranslation,
+    clozeShowTranslation,
+    setClozeShowTranslation,
     skipCurrentWord,
     showToast,
     startedAt,
@@ -1060,15 +1536,22 @@ export const TypingPage: React.FC = () => {
     soundVolume,
     feedbackSoundEnabled,
     advanceToNextWord,
-    isQuizMode,
+    isActiveQuizStage,
+    isActiveClozeStage,
+    isChallengeMode,
+    challengePhase,
+    startChallengeStage2,
+    currentClozeTask,
     currentQuizQuestion,
     handleQuizAnswer,
   ]);
 
   const liveWpm = calculateWpm(correctChars, elapsedMs);
-  const liveAccuracy = isQuizMode
+  const liveAccuracy = isActiveQuizStage
     ? calculateAccuracy(quizCorrectCount, quizAnsweredCount)
     : calculateAccuracy(correctChars, totalKeystrokes);
+  const currentChapterChallengeRecord =
+    !isUnpracticedMode && activeBook ? activeBook.challengeClearedChapters?.[safeChapterIdx] : undefined;
   const progressPct =
     sessionWords.length > 0 ? Math.round(((currentIdx + (summary ? 1 : 0)) / sessionWords.length) * 100) : 0;
 
@@ -1203,12 +1686,14 @@ export const TypingPage: React.FC = () => {
                         {Array.from({ length: totalChapters }, (_, i) => {
                           const count = chapterWordCounts.get(i);
                           const customName = activeBook?.chapterNames?.[i]?.trim();
+                          const cleared = Boolean(activeBook?.challengeClearedChapters?.[i]);
                           const label = customName
                             ? customName
                             : `Chapter ${i + 1} / ${totalChapters}`;
                           return (
                             <option key={i} value={i}>
                               {label}
+                              {cleared ? ' · ✓ 闯关成功' : ''}
                               {count !== undefined ? ` (${count} 词)` : ''}
                             </option>
                           );
@@ -1240,6 +1725,16 @@ export const TypingPage: React.FC = () => {
                     >
                       <Pencil className="h-3.5 w-3.5" />
                     </button>
+                  )}
+
+                  {currentChapterChallengeRecord && (
+                    <span
+                      className="inline-flex h-8 items-center gap-1 rounded-xl border border-emerald-300/80 dark:border-emerald-800/70 bg-gradient-to-r from-emerald-50 to-amber-50 dark:from-emerald-950/60 dark:to-amber-950/50 px-2.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300"
+                      title={`通关时间：${new Date(currentChapterChallengeRecord.clearedAt).toLocaleString()}｜第 1 关再认 ${currentChapterChallengeRecord.stage1Accuracy}% · 第 2 关默写 ${currentChapterChallengeRecord.stage2Accuracy}%｜累计通关 ${currentChapterChallengeRecord.attempts} 次`}
+                    >
+                      <Trophy className="h-3.5 w-3.5 text-amber-500" />
+                      闯关成功
+                    </span>
                   )}
                 </div>
               )}
@@ -1289,42 +1784,48 @@ export const TypingPage: React.FC = () => {
               音标
             </button>
 
-            {!isQuizMode && (
+            {!isActiveQuizStage && (
               <button
                 type="button"
-                onClick={() => setShowTranslation(!showTranslation)}
+                onClick={() =>
+                  isActiveClozeStage
+                    ? setClozeShowTranslation(!clozeShowTranslation)
+                    : setShowTranslation(!showTranslation)
+                }
                 title={`显示/隐藏中文释义 (${shortcuts.toggleTransKey})`}
-                aria-pressed={showTranslation}
+                aria-pressed={isActiveClozeStage ? clozeShowTranslation : showTranslation}
                 className={`inline-flex h-6 items-center rounded-lg px-2.5 text-xs font-medium transition-all ${
-                  showTranslation
+                  (isActiveClozeStage ? clozeShowTranslation : showTranslation)
                     ? 'bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 shadow-sm'
                     : 'text-slate-400 hover:text-slate-600 dark:hover:text-slate-300'
                 }`}
               >
-                释义
+                {isActiveClozeStage ? '句译' : '释义'}
               </button>
             )}
 
-            <button
-              type="button"
-              onClick={() => setShowSentences(!showSentences)}
-              title="显示/隐藏双语例句"
-              aria-pressed={showSentences}
-              className={`inline-flex h-6 items-center gap-1 rounded-lg px-2.5 text-xs font-medium transition-all ${
-                showSentences
-                  ? 'bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 shadow-sm'
-                  : 'text-slate-400 hover:text-slate-600 dark:hover:text-slate-300'
-              }`}
-            >
-              <FileText className="h-3 w-3" />
-              例句
-            </button>
+            {!isActiveClozeStage && (
+              <button
+                type="button"
+                onClick={() => setShowSentences(!showSentences)}
+                title="显示/隐藏双语例句"
+                aria-pressed={showSentences}
+                className={`inline-flex h-6 items-center gap-1 rounded-lg px-2.5 text-xs font-medium transition-all ${
+                  showSentences
+                    ? 'bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 shadow-sm'
+                    : 'text-slate-400 hover:text-slate-600 dark:hover:text-slate-300'
+                }`}
+              >
+                <FileText className="h-3 w-3" />
+                例句
+              </button>
+            )}
           </div>
         </div>
 
-        {/* Row 2: Learning Mode Switcher + Mode Controls */}
+        {/* Row 2: 4-Mode Learning Switcher + Mode Controls */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 dark:border-slate-800/80 px-3.5 py-2">
-          {/* Left: Learning Mode Segmented Switch + Sub-mode Controls */}
+          {/* Left: 4 Independent Learning Modes + Sub-mode Controls */}
           <div className="flex flex-wrap items-center gap-2">
             <div
               role="group"
@@ -1335,7 +1836,7 @@ export const TypingPage: React.FC = () => {
                 type="button"
                 onClick={() => setLearningMode('typing')}
                 className={`inline-flex h-full items-center gap-1 rounded-lg px-2.5 text-[11px] font-semibold transition-all ${
-                  !isQuizMode
+                  learningMode === 'typing'
                     ? 'bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-300 shadow-sm'
                     : 'text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200'
                 }`}
@@ -1345,9 +1846,21 @@ export const TypingPage: React.FC = () => {
               </button>
               <button
                 type="button"
+                onClick={() => setLearningMode('copy-typing')}
+                className={`inline-flex h-full items-center gap-1 rounded-lg px-2.5 text-[11px] font-semibold transition-all ${
+                  learningMode === 'copy-typing'
+                    ? 'bg-white dark:bg-slate-900 text-emerald-600 dark:text-emerald-300 shadow-sm'
+                    : 'text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200'
+                }`}
+              >
+                <Repeat className="h-3.5 w-3.5" />
+                跟打巩固
+              </button>
+              <button
+                type="button"
                 onClick={() => setLearningMode('en-to-zh')}
                 className={`inline-flex h-full items-center gap-1 rounded-lg px-2.5 text-[11px] font-semibold transition-all ${
-                  isQuizMode
+                  learningMode === 'en-to-zh'
                     ? 'bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-300 shadow-sm'
                     : 'text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200'
                 }`}
@@ -1355,9 +1868,33 @@ export const TypingPage: React.FC = () => {
                 <ListChecks className="h-3.5 w-3.5" />
                 看英选汉
               </button>
+              <button
+                type="button"
+                onClick={() => setLearningMode('cloze')}
+                className={`inline-flex h-full items-center gap-1 rounded-lg px-2.5 text-[11px] font-semibold transition-all ${
+                  learningMode === 'cloze'
+                    ? 'bg-white dark:bg-slate-900 text-teal-600 dark:text-teal-300 shadow-sm'
+                    : 'text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200'
+                }`}
+              >
+                <BookOpenText className="h-3.5 w-3.5" />
+                例句挖空
+              </button>
+              <button
+                type="button"
+                onClick={() => setLearningMode('challenge')}
+                className={`inline-flex h-full items-center gap-1 rounded-lg px-2.5 text-[11px] font-semibold transition-all ${
+                  learningMode === 'challenge'
+                    ? 'bg-white dark:bg-slate-900 text-amber-600 dark:text-amber-300 shadow-sm'
+                    : 'text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200'
+                }`}
+              >
+                <Trophy className="h-3.5 w-3.5" />
+                闯关模式
+              </button>
             </div>
 
-            {!isQuizMode ? (
+            {learningMode === 'typing' ? (
               <>
                 <button
                   type="button"
@@ -1372,6 +1909,12 @@ export const TypingPage: React.FC = () => {
                   {dictationEnabled ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
                   默写模式
                 </button>
+
+                {!dictationEnabled && (
+                  <span className="hidden sm:inline-flex items-center rounded-lg bg-slate-100/90 dark:bg-slate-800/80 px-2 py-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                    跟打巩固 · 单纯打字，不计错题与错误率
+                  </span>
+                )}
 
                 {dictationEnabled && (
                   <div
@@ -1404,16 +1947,28 @@ export const TypingPage: React.FC = () => {
                   </div>
                 )}
               </>
+            ) : learningMode === 'copy-typing' ? (
+              <span className="hidden lg:inline text-[11px] text-emerald-600/90 dark:text-emerald-400/90">
+                可重复跟打强化记忆 · 不计错题与错误率 · 按 <kbd className="kbd-pill">Space</kbd> 下一个
+              </span>
+            ) : learningMode === 'en-to-zh' ? (
+              <span className="hidden lg:inline text-[11px] text-slate-400 dark:text-slate-500">
+                形近词融合四选一 · 方向键 <kbd className="kbd-pill">↑</kbd><kbd className="kbd-pill">←</kbd><kbd className="kbd-pill">→</kbd><kbd className="kbd-pill">↓</kbd>
+              </span>
+            ) : learningMode === 'cloze' ? (
+              <span className="hidden lg:inline text-[11px] text-slate-400 dark:text-slate-500">
+                语境盲打填空 · 按 <kbd className="kbd-pill">{shortcuts.toggleTransKey}</kbd> 切换句译
+              </span>
             ) : (
-              <span className="hidden sm:inline text-[11px] text-slate-400 dark:text-slate-500">
-                四选一词义速记 · 方向键 <kbd className="kbd-pill">↑</kbd><kbd className="kbd-pill">←</kbd><kbd className="kbd-pill">→</kbd><kbd className="kbd-pill">↓</kbd> 快速作答
+              <span className="hidden lg:inline text-[11px] text-amber-600/85 dark:text-amber-400/85">
+                两关通关：再认筛选 → 默写检验
               </span>
             )}
           </div>
 
           {/* Right: First-letter Hint & Shuffle Controls */}
           <div className="flex flex-wrap items-center gap-2">
-            {!isQuizMode && (
+            {!isActiveQuizStage && !isCopyTypingTab && (
               <button
                 type="button"
                 onClick={() => {
@@ -1423,7 +1978,7 @@ export const TypingPage: React.FC = () => {
                     setDictationHintLevel('hidden');
                   }
                 }}
-                title="默写模式下是否显示每个单词的首字母提示"
+                title="默写与挖空模式下是否显示每个单词的首字母提示"
                 aria-pressed={effectiveFirstLetterHint}
                 className={`inline-flex h-7 items-center gap-1 rounded-xl border px-2.5 text-xs font-medium transition-all ${
                   effectiveFirstLetterHint
@@ -1436,11 +1991,11 @@ export const TypingPage: React.FC = () => {
               </button>
             )}
 
-            {(dictationEnabled || isQuizMode) && (
+            {(effectiveDictationEnabled || isCopyTypingTab || isActiveQuizStage || isChallengeMode) && (
               <button
                 type="button"
                 onClick={() => setDictationShuffle(!dictationShuffle)}
-                title={isQuizMode ? '乱序出题' : '默写乱序出题'}
+                title="乱序出题"
                 aria-pressed={dictationShuffle}
                 className={`inline-flex h-7 items-center gap-1 rounded-xl border px-2.5 text-xs font-medium transition-all ${
                   dictationShuffle
@@ -1463,33 +2018,92 @@ export const TypingPage: React.FC = () => {
         </div>
       )}
 
-      {/* Main Typing Stage */}
+      {/* Main Practice Stage */}
       <main
         onClick={() => soundManager.unlock()}
         className="flex flex-1 flex-col items-center justify-center py-5 sm:py-8"
       >
-        {currentWord ? (
-          isQuizMode && currentQuizQuestion ? (
-            <EnglishToChineseQuiz
-              question={currentQuizQuestion}
+        {isChallengeMode && sessionWords.length > 0 && (
+          <ChallengeStageBanner
+            phase={challengePhase}
+            currentIdx={currentIdx}
+            totalInStage={sessionWords.length}
+            weakCount={challengeWeakWords.length}
+            stage1Accuracy={challengeStage1Accuracy}
+          />
+        )}
+
+        {isChallengeMode && challengePhase === 'intermission' ? (
+          <ChallengeIntermissionCard
+            totalChapterWords={challengeChapterWords.length}
+            stage1Accuracy={challengeStage1Accuracy}
+            stage1DurationMs={challengeStage1DurationMs}
+            weakWords={challengeWeakWords}
+            accent={accent}
+            onStartFullStage2={() => startChallengeStage2(false)}
+            onStartWeakStage2={() => startChallengeStage2(true)}
+            onRestartChallenge={() => setSessionNonce((n) => n + 1)}
+          />
+        ) : currentWord ? (
+          isActiveQuizStage ? (
+            currentQuizQuestion ? (
+              <EnglishToChineseQuiz
+                question={currentQuizQuestion}
+                currentIdx={currentIdx}
+                totalWords={sessionWords.length}
+                prevWord={currentIdx > 0 ? sessionWords[currentIdx - 1].word : undefined}
+                selectedChoiceId={quizSelectedId}
+                revealedUnknown={quizRevealedUnknown}
+                shakeKey={shakeKey}
+                accent={accent}
+                speechRate={speechRate}
+                pronunciationEnabled={pronunciationEnabled}
+                eavesdropping={eavesdropping}
+                shortcuts={shortcuts}
+                showPhonetic={showPhonetic}
+                showSentences={showSentences}
+                confusableWords={currentConfusables}
+                modeBadge={isChallengeMode ? '闯关 · 第 1 关' : '看英选汉'}
+                onSelectChoice={(choice) => void handleQuizAnswer(choice)}
+                onDontKnow={() => void handleQuizAnswer(null)}
+                onNextNow={skipCurrentWord}
+                onStartEavesdrop={startEavesdrop}
+                onStopEavesdrop={stopEavesdrop}
+              />
+            ) : (
+              <div className="py-12 text-xs text-slate-400">正在生成题目选项...</div>
+            )
+          ) : isActiveClozeStage && currentClozeTask ? (
+            <ClozePracticeStage
+              task={currentClozeTask}
+              typed={typingState.typed}
+              hasError={typingState.hasError}
+              shakeKey={shakeKey}
+              isCompleted={wordCompleted}
+              peeking={peeking}
+              currentWordPeeked={currentWordPeeked}
+              firstLetterHint={effectiveFirstLetterHint}
+              showTranslation={clozeShowTranslation}
+              showPhonetic={showPhonetic}
               currentIdx={currentIdx}
               totalWords={sessionWords.length}
               prevWord={currentIdx > 0 ? sessionWords[currentIdx - 1].word : undefined}
-              selectedChoiceId={quizSelectedId}
-              revealedUnknown={quizRevealedUnknown}
-              shakeKey={shakeKey}
               accent={accent}
               speechRate={speechRate}
               pronunciationEnabled={pronunciationEnabled}
               eavesdropping={eavesdropping}
               shortcuts={shortcuts}
-              showPhonetic={showPhonetic}
-              showSentences={showSentences}
-              onSelectChoice={(choice) => void handleQuizAnswer(choice)}
-              onDontKnow={() => void handleQuizAnswer(null)}
-              onNextNow={skipCurrentWord}
+              confusableWords={currentConfusables}
               onStartEavesdrop={startEavesdrop}
               onStopEavesdrop={stopEavesdrop}
+              onPeekStart={() => {
+                setPeeking(true);
+                wordUsedPeekRef.current = true;
+                setCurrentWordPeeked(true);
+              }}
+              onPeekEnd={() => setPeeking(false)}
+              onResetWord={() => setTypingState((prev) => ({ ...prev, typed: '', hasError: false }))}
+              onSkipWord={skipCurrentWord}
             />
           ) : (
             <div className="w-full flex flex-col items-center">
@@ -1502,7 +2116,7 @@ export const TypingPage: React.FC = () => {
                 {currentIdx + 1} / {sessionWords.length}
               </span>
               <span className="truncate max-w-[140px]">
-                {currentIdx + 1 < sessionWords.length && !dictationEnabled
+                {currentIdx + 1 < sessionWords.length && !effectiveDictationEnabled
                   ? `${sessionWords[currentIdx + 1].word} →`
                   : ''}
               </span>
@@ -1514,12 +2128,83 @@ export const TypingPage: React.FC = () => {
               typed={typingState.typed}
               hasError={typingState.hasError}
               shakeKey={shakeKey}
-              dictationEnabled={dictationEnabled}
-              dictationHintLevel={dictationHintLevel}
+              dictationEnabled={effectiveDictationEnabled}
+              dictationHintLevel={isChallengeStage2 ? 'hidden' : dictationHintLevel}
               firstLetterHint={effectiveFirstLetterHint}
-              isCompleted={wordCompleted}
+              isCompleted={wordCompleted || copyRepeatFlash}
               peeking={peeking}
             />
+
+            {/* Repeat Copy-Typing Live Counter & Review 3x Progress Banner */}
+            {isRepeatCopyMode && (() => {
+              const curProgress = progressByKey.get(normalizeWordKey(currentWord.word));
+              const isCurDue = Boolean(curProgress && isDueForReview(curProgress));
+              const persistedCopies = isCurDue ? (curProgress?.copyReviewCount ?? 0) : 0;
+              const justDoneReview = justCompletedReviewWordId === currentWord.id;
+              const isReviewQueue = practiceQueue?.mode === 'review';
+
+              if (justDoneReview) {
+                return (
+                  <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+                    <span
+                      key={`done-${wordRepeatCount}`}
+                      className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-300/80 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-700/70 px-3.5 py-1 text-xs font-semibold animate-pop"
+                    >
+                      <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
+                      已完成 {COPY_REVIEW_REQUIRED_COUNT}/{COPY_REVIEW_REQUIRED_COUNT} 次跟打巩固，本词今日复习达标！（已连打 {wordRepeatCount} 次 · 按 Space 下一个）
+                    </span>
+                  </div>
+                );
+              }
+
+              if (isCurDue) {
+                const remaining = Math.max(1, COPY_REVIEW_REQUIRED_COUNT - persistedCopies);
+                return (
+                  <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+                    <span
+                      key={`due-${persistedCopies}-${wordRepeatCount}`}
+                      className="inline-flex items-center gap-2 rounded-full bg-amber-50/90 text-amber-800 border border-amber-200/80 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-800/70 px-3.5 py-1 text-xs font-medium animate-pop"
+                    >
+                      <span className="inline-flex items-center gap-1" aria-hidden="true">
+                        {Array.from({ length: COPY_REVIEW_REQUIRED_COUNT }, (_, idx) => (
+                          <span
+                            key={idx}
+                            className={`h-2 w-2 rounded-full transition-colors ${
+                              idx < persistedCopies
+                                ? 'bg-emerald-500'
+                                : 'bg-amber-300/80 dark:bg-amber-700/70'
+                            }`}
+                          />
+                        ))}
+                      </span>
+                      复习跟打进度 {persistedCopies}/{COPY_REVIEW_REQUIRED_COUNT} · 再打 {remaining} 遍完成本词复习（按 Space 暂切下词）
+                    </span>
+                  </div>
+                );
+              }
+
+              return (
+                <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+                  <span
+                    key={wordRepeatCount}
+                    className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium transition-all ${
+                      wordRepeatCount > 0
+                        ? 'bg-emerald-50 text-emerald-700 border border-emerald-200/80 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800/70 animate-pop'
+                        : 'bg-slate-100/90 text-slate-500 dark:bg-slate-800/80 dark:text-slate-400'
+                    }`}
+                  >
+                    <Repeat className="h-3.5 w-3.5" />
+                    {isReviewQueue
+                      ? wordRepeatCount > 0
+                        ? `本词今日复习已完成 · 自由巩固中（已连打 ${wordRepeatCount} 次）· 按 Space 下一个`
+                        : '本词今日复习已完成 · 可自由重复跟打巩固，按 Space 下一个'
+                      : wordRepeatCount > 0
+                        ? `本词已连打 ${wordRepeatCount} 次 · 可继续重复打，按 Space 下一个`
+                        : '打完后可继续重复跟打强化记忆 · 按 Space 切换下一个词'}
+                  </span>
+                </div>
+              );
+            })()}
 
             {/* Quick Inline Action Pills */}
             <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
@@ -1555,7 +2240,7 @@ export const TypingPage: React.FC = () => {
                 </button>
               )}
 
-              {dictationEnabled && (
+              {effectiveDictationEnabled && (
                 <button
                   type="button"
                   onMouseDown={() => {
@@ -1587,7 +2272,10 @@ export const TypingPage: React.FC = () => {
 
               <button
                 type="button"
-                onClick={() => setTypingState((prev) => ({ ...prev, typed: '', hasError: false }))}
+                onClick={() => {
+                  clearCopyRepeatFlash();
+                  setTypingState((prev) => ({ ...prev, typed: '', hasError: false }));
+                }}
                 className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs text-slate-500 hover:bg-slate-100 hover:text-slate-800 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200 transition-colors"
                 title={`重打当前词 (${shortcuts.resetKey})`}
               >
@@ -1595,18 +2283,30 @@ export const TypingPage: React.FC = () => {
                 重打
               </button>
 
-              <button
-                type="button"
-                onClick={skipCurrentWord}
-                className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs text-slate-500 hover:bg-slate-100 hover:text-slate-800 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200 transition-colors"
-                title={`跳过当前词 (${shortcuts.skipComboTip})`}
-              >
-                <SkipForward className="h-3.5 w-3.5" />
-                跳过
-              </button>
+              {isRepeatCopyMode ? (
+                <button
+                  type="button"
+                  onClick={advanceRepeatCopyWord}
+                  className="inline-flex items-center gap-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200/80 dark:border-emerald-800/70 px-3 py-1 text-xs font-medium text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 transition-colors"
+                  title="切换到下一个单词 (Space)"
+                >
+                  <SkipForward className="h-3.5 w-3.5" />
+                  下一个 (Space)
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={skipCurrentWord}
+                  className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs text-slate-500 hover:bg-slate-100 hover:text-slate-800 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200 transition-colors"
+                  title={`跳过当前词 (${shortcuts.skipComboTip})`}
+                >
+                  <SkipForward className="h-3.5 w-3.5" />
+                  跳过
+                </button>
+              )}
             </div>
 
-            {/* Phonetics, Badges, Meaning, Sentences */}
+            {/* Phonetics, Badges, Meaning, Sentences, Confusable Words */}
             <WordDetailsCard
               entry={currentWord}
               accent={accent}
@@ -1615,9 +2315,10 @@ export const TypingPage: React.FC = () => {
               showPhonetic={showPhonetic}
               showTranslation={showTranslation}
               showSentences={showSentences}
-              dictationEnabled={dictationEnabled}
-              dictationHintLevel={dictationHintLevel}
+              dictationEnabled={effectiveDictationEnabled}
+              dictationHintLevel={isChallengeStage2 ? 'hidden' : dictationHintLevel}
               peeking={peeking || wordCompleted}
+              confusableWords={currentConfusables}
             />
           </div>
           )
@@ -1668,7 +2369,7 @@ export const TypingPage: React.FC = () => {
         {/* Metrics & Shortcuts */}
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200/80 dark:border-slate-800/80 bg-white/80 dark:bg-slate-900/70 px-4 py-3 text-xs">
           <div className="flex flex-wrap items-center gap-4 sm:gap-6">
-            {isQuizMode ? (
+            {isActiveQuizStage ? (
               <div>
                 <span className="text-slate-400 dark:text-slate-500 mr-1.5">已答</span>
                 <span className="font-mono text-sm font-bold text-indigo-600 dark:text-indigo-400">
@@ -1684,34 +2385,53 @@ export const TypingPage: React.FC = () => {
                 <span className="ml-0.5 text-[10px] text-slate-400">WPM</span>
               </div>
             )}
-            <div>
-              <span className="text-slate-400 dark:text-slate-500 mr-1.5">正确率</span>
-              <span className="font-mono text-sm font-bold text-emerald-600 dark:text-emerald-400">
-                {liveAccuracy}%
-              </span>
-            </div>
+            {!isCopyTypingMode && (
+              <div>
+                <span className="text-slate-400 dark:text-slate-500 mr-1.5">正确率</span>
+                <span className="font-mono text-sm font-bold text-emerald-600 dark:text-emerald-400">
+                  {liveAccuracy}%
+                </span>
+              </div>
+            )}
             <div>
               <span className="text-slate-400 dark:text-slate-500 mr-1.5">耗时</span>
               <span className="font-mono text-sm font-semibold text-slate-700 dark:text-slate-200">
                 {formatClock(elapsedMs)}
               </span>
             </div>
-            <div>
-              <span className="text-slate-400 dark:text-slate-500 mr-1.5">失误</span>
-              <span
-                className={`font-mono text-sm font-semibold ${
-                  errorKeystrokes > 0
-                    ? 'text-rose-500 dark:text-rose-400'
-                    : 'text-slate-700 dark:text-slate-200'
-                }`}
-              >
-                {errorKeystrokes}
-              </span>
-            </div>
+            {isCopyTypingMode ? (
+              <>
+                {isRepeatCopyMode && (
+                  <div>
+                    <span className="text-slate-400 dark:text-slate-500 mr-1.5">累计连打</span>
+                    <span className="font-mono text-sm font-bold text-emerald-600 dark:text-emerald-400">
+                      {totalRepeatCount}
+                    </span>
+                    <span className="ml-0.5 text-[10px] text-slate-400">次</span>
+                  </div>
+                )}
+                <span className="inline-flex items-center rounded-full bg-slate-100 dark:bg-slate-800 px-2.5 py-0.5 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                  纯打字巩固 · 不计失误
+                </span>
+              </>
+            ) : (
+              <div>
+                <span className="text-slate-400 dark:text-slate-500 mr-1.5">失误</span>
+                <span
+                  className={`font-mono text-sm font-semibold ${
+                    errorKeystrokes > 0
+                      ? 'text-rose-500 dark:text-rose-400'
+                      : 'text-slate-700 dark:text-slate-200'
+                  }`}
+                >
+                  {errorKeystrokes}
+                </span>
+              </div>
+            )}
           </div>
 
           <div className="hidden md:flex items-center gap-3 text-[11px] text-slate-400 dark:text-slate-500">
-            {isQuizMode && (
+            {isActiveQuizStage && (
               <span className="flex items-center gap-1">
                 <kbd className="kbd-pill">↑↓←→</kbd> 作答
               </span>
@@ -1729,7 +2449,7 @@ export const TypingPage: React.FC = () => {
                 <kbd className="kbd-pill">{shortcuts.eavesdropKey}</kbd> 偷听
               </span>
             )}
-            {isQuizMode ? (
+            {isActiveQuizStage ? (
               <>
                 <span className="flex items-center gap-1">
                   <kbd className="kbd-pill">Space</kbd> 错词继续
@@ -1741,15 +2461,22 @@ export const TypingPage: React.FC = () => {
             ) : (
               <>
                 <span className="flex items-center gap-1">
-                  <kbd className="kbd-pill">{shortcuts.toggleTransKey}</kbd> 释义
+                  <kbd className="kbd-pill">{shortcuts.toggleTransKey}</kbd>{' '}
+                  {isActiveClozeStage ? '句译' : '释义'}
                 </span>
                 <span className="flex items-center gap-1">
                   <kbd className="kbd-pill">{shortcuts.resetKey}</kbd> 重打
                 </span>
-                <span className="flex items-center gap-1">
-                  <kbd className="kbd-pill">{shortcuts.skipKey}</kbd> 跳过
-                </span>
-                {dictationEnabled && (
+                {isRepeatCopyMode ? (
+                  <span className="flex items-center gap-1">
+                    <kbd className="kbd-pill">Space</kbd> 下一个
+                  </span>
+                ) : (
+                  <span className="flex items-center gap-1">
+                    <kbd className="kbd-pill">{shortcuts.skipKey}</kbd> 跳过
+                  </span>
+                )}
+                {effectiveDictationEnabled && (
                   <span className="flex items-center gap-1">
                     <kbd className="kbd-pill">{shortcuts.peekKey}</kbd> 偷看
                   </span>
@@ -1791,13 +2518,17 @@ export const TypingPage: React.FC = () => {
             const list = summary.mistakeWords;
             setSummary(null);
             if (list.length > 0) {
+              const targetMode = learningMode === 'challenge' ? 'typing' : learningMode;
               startCustomQueue({
                 mode: 'mistakes',
                 title: isQuizMode
                   ? `看英选汉错词强化 (${list.length} 词)`
-                  : `本轮错词强化 (${list.length} 词)`,
+                  : isClozeMode
+                    ? `例句挖空错词强化 (${list.length} 词)`
+                    : `本轮错词强化 (${list.length} 词)`,
                 words: list,
-                learningMode,
+                learningMode: targetMode,
+                forceDictation: targetMode === 'typing' ? true : undefined,
               });
             }
           }}
@@ -1822,7 +2553,9 @@ export const TypingPage: React.FC = () => {
           }}
           onNextChapter={() => {
             setSummary(null);
-            setDictationEnabled(true);
+            if (!isRepeatCopyMode) {
+              setDictationEnabled(true);
+            }
             setActiveChapter(safeChapterIdx + 1);
           }}
         />

@@ -10,6 +10,7 @@ import {
   Pencil,
   RotateCcw,
   Scissors,
+  Trophy,
   Unlock,
   X,
 } from 'lucide-react';
@@ -31,7 +32,7 @@ import {
   splitIntoChapterCountWithLocks,
   type TimeSortDirection,
 } from '@/services/chapterManager';
-import type { WordBook, WordEntry } from '@/types';
+import type { ChapterChallengeRecord, WordBook, WordEntry } from '@/types';
 
 interface Props {
   book: WordBook;
@@ -57,6 +58,12 @@ export const ManageChaptersModal: React.FC<Props> = ({ book, onClose, onSaved })
   const [initialChapterNames, setInitialChapterNames] = useState<Record<number, string>>(
     book.chapterNames ?? {},
   );
+  const [challengeCleared, setChallengeCleared] = useState<Record<number, ChapterChallengeRecord>>(
+    book.challengeClearedChapters ?? {},
+  );
+  const [initialChallengeCleared, setInitialChallengeCleared] = useState<
+    Record<number, ChapterChallengeRecord>
+  >(book.challengeClearedChapters ?? {});
   const [editingChapterIdx, setEditingChapterIdx] = useState<number | null>(null);
   const [editingNameDraft, setEditingNameDraft] = useState('');
   const [loading, setLoading] = useState(true);
@@ -84,6 +91,7 @@ export const ManageChaptersModal: React.FC<Props> = ({ book, onClose, onSaved })
           list,
           book.lockedChapters ?? [],
           book.chapterNames ?? {},
+          book.challengeClearedChapters ?? {},
         );
         setDraftWords(compacted.words);
         setInitialWords(compacted.words);
@@ -91,12 +99,14 @@ export const ManageChaptersModal: React.FC<Props> = ({ book, onClose, onSaved })
         setInitialLocked(compacted.lockedChapters);
         setChapterNames(compacted.chapterNames);
         setInitialChapterNames(compacted.chapterNames);
+        setChallengeCleared(compacted.challengeClearedChapters);
+        setInitialChallengeCleared(compacted.challengeClearedChapters);
         setLoading(false);
       });
     return () => {
       active = false;
     };
-  }, [book.id, book.lockedChapters, book.chapterNames]);
+  }, [book.id, book.lockedChapters, book.chapterNames, book.challengeClearedChapters]);
 
   const groups = useMemo(() => groupWordsByChapter(draftWords), [draftWords]);
   const totalChapters = groups.length;
@@ -202,10 +212,17 @@ export const ManageChaptersModal: React.FC<Props> = ({ book, onClose, onSaved })
     setUsedFixedSize(null);
     setActionHint(null);
     setEditingChapterIdx(null);
-    const res = splitChapterBeforeWordWithLocks(draftWords, wordId, lockedChapters, chapterNames);
+    const res = splitChapterBeforeWordWithLocks(
+      draftWords,
+      wordId,
+      lockedChapters,
+      chapterNames,
+      challengeCleared,
+    );
     setDraftWords(res.words);
     setLockedChapters(res.lockedChapters);
     setChapterNames(res.chapterNames);
+    setChallengeCleared(res.challengeClearedChapters);
   };
 
   const handleMergePrev = (chapterIndex: number) => {
@@ -217,10 +234,12 @@ export const ManageChaptersModal: React.FC<Props> = ({ book, onClose, onSaved })
       chapterIndex,
       lockedChapters,
       chapterNames,
+      challengeCleared,
     );
     setDraftWords(res.words);
     setLockedChapters(res.lockedChapters);
     setChapterNames(res.chapterNames);
+    setChallengeCleared(res.challengeClearedChapters);
   };
 
   const handleMoveWord = (wordId: string, targetChapter: number) => {
@@ -233,10 +252,12 @@ export const ManageChaptersModal: React.FC<Props> = ({ book, onClose, onSaved })
       targetChapter,
       lockedChapters,
       chapterNames,
+      challengeCleared,
     );
     setDraftWords(res.words);
     setLockedChapters(res.lockedChapters);
     setChapterNames(res.chapterNames);
+    setChallengeCleared(res.challengeClearedChapters);
   };
 
   const handleApplyFixedSize = () => {
@@ -245,10 +266,17 @@ export const ManageChaptersModal: React.FC<Props> = ({ book, onClose, onSaved })
     setSizeInput(size);
     setUsedFixedSize(lockedChapters.length === 0 ? size : null);
     setEditingChapterIdx(null);
-    const res = splitByFixedSizeWithLocks(draftWords, size, lockedChapters, chapterNames);
+    const res = splitByFixedSizeWithLocks(
+      draftWords,
+      size,
+      lockedChapters,
+      chapterNames,
+      challengeCleared,
+    );
     setDraftWords(res.words);
     setLockedChapters(res.lockedChapters);
     setChapterNames(res.chapterNames);
+    setChallengeCleared(res.challengeClearedChapters);
     setActionHint(
       lockedChapters.length > 0
         ? `已保持锁定章节不变，将未锁定的 ${unlockedWordCount} 词按每章 ${size} 词均分`
@@ -262,10 +290,17 @@ export const ManageChaptersModal: React.FC<Props> = ({ book, onClose, onSaved })
     setCountInput(count);
     setUsedFixedSize(null);
     setEditingChapterIdx(null);
-    const res = splitIntoChapterCountWithLocks(draftWords, count, lockedChapters, chapterNames);
+    const res = splitIntoChapterCountWithLocks(
+      draftWords,
+      count,
+      lockedChapters,
+      chapterNames,
+      challengeCleared,
+    );
     setDraftWords(res.words);
     setLockedChapters(res.lockedChapters);
     setChapterNames(res.chapterNames);
+    setChallengeCleared(res.challengeClearedChapters);
     setActionHint(
       lockedChapters.length > 0
         ? `已保持锁定章节不变，将未锁定的 ${unlockedWordCount} 词拆分为 ${count} 章`
@@ -277,10 +312,17 @@ export const ManageChaptersModal: React.FC<Props> = ({ book, onClose, onSaved })
     if (!ensureHasUnlocked()) return;
     setUsedFixedSize(null);
     setEditingChapterIdx(null);
-    const res = splitIntoChapterCountWithLocks(draftWords, 1, lockedChapters, chapterNames);
+    const res = splitIntoChapterCountWithLocks(
+      draftWords,
+      1,
+      lockedChapters,
+      chapterNames,
+      challengeCleared,
+    );
     setDraftWords(res.words);
     setLockedChapters(res.lockedChapters);
     setChapterNames(res.chapterNames);
+    setChallengeCleared(res.challengeClearedChapters);
     setActionHint(
       lockedChapters.length > 0
         ? `已保持锁定章节不变，将未锁定的 ${unlockedWordCount} 词合并为 1 章`
@@ -299,10 +341,12 @@ export const ManageChaptersModal: React.FC<Props> = ({ book, onClose, onSaved })
       book.createdAt,
       lockedChapters,
       chapterNames,
+      challengeCleared,
     );
     setDraftWords(res.words);
     setLockedChapters(res.lockedChapters);
     setChapterNames(res.chapterNames);
+    setChallengeCleared(res.challengeClearedChapters);
     const totalNow = groupWordsByChapter(res.words).length;
     const unlockedChCount = totalNow - res.lockedChapters.length;
     setActionHint(
@@ -324,10 +368,12 @@ export const ManageChaptersModal: React.FC<Props> = ({ book, onClose, onSaved })
       5,
       lockedChapters,
       chapterNames,
+      challengeCleared,
     );
     setDraftWords(res.words);
     setLockedChapters(res.lockedChapters);
     setChapterNames(res.chapterNames);
+    setChallengeCleared(res.challengeClearedChapters);
     const totalNow = groupWordsByChapter(res.words).length;
     const unlockedChCount = totalNow - res.lockedChapters.length;
     setActionHint(
@@ -351,10 +397,12 @@ export const ManageChaptersModal: React.FC<Props> = ({ book, onClose, onSaved })
       book.createdAt,
       lockedChapters,
       chapterNames,
+      challengeCleared,
     );
     setDraftWords(res.words);
     setLockedChapters(res.lockedChapters);
     setChapterNames(res.chapterNames);
+    setChallengeCleared(res.challengeClearedChapters);
     setActionHint(
       lockedChapters.length > 0
         ? `已保持锁定章节不变，将未锁定的 ${unlockedWordCount} 词按添加时间（${timeDir === 'asc' ? '早→晚' : '晚→早'}）排序并按每章 ${size} 词切分`
@@ -366,6 +414,7 @@ export const ManageChaptersModal: React.FC<Props> = ({ book, onClose, onSaved })
     setDraftWords(initialWords);
     setLockedChapters(initialLocked);
     setChapterNames(initialChapterNames);
+    setChallengeCleared(initialChallengeCleared);
     setEditingChapterIdx(null);
     setEditingNameDraft('');
     setUsedFixedSize(null);
@@ -389,6 +438,7 @@ export const ManageChaptersModal: React.FC<Props> = ({ book, onClose, onSaved })
         persistOrder: orderChanged,
         lockedChapters,
         chapterNames: finalNames,
+        challengeClearedChapters: challengeCleared,
         ...(usedFixedSize !== null ? { chapterSize: usedFixedSize } : {}),
       });
       onSaved?.(res.chapterCount);
@@ -600,19 +650,26 @@ export const ManageChaptersModal: React.FC<Props> = ({ book, onClose, onSaved })
               <Layers className="h-3.5 w-3.5 text-slate-400 mr-0.5 shrink-0" />
               {groups.map((g) => {
                 const locked = lockedSet.has(g.chapterIndex);
+                const cleared = Boolean(challengeCleared[g.chapterIndex]);
                 return (
                   <button
                     key={g.chapterIndex}
                     type="button"
                     onClick={() => toggleLockChapter(g.chapterIndex)}
-                    title={locked ? '点击解锁本章' : '点击锁定本章，防止切分时受影响'}
+                    title={
+                      (cleared ? '本章已闯关成功｜' : '') +
+                      (locked ? '点击解锁本章' : '点击锁定本章，防止切分时受影响')
+                    }
                     className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 font-medium transition-colors ${
                       locked
                         ? 'bg-amber-50 dark:bg-amber-950/60 border-amber-300/80 dark:border-amber-700 text-amber-700 dark:text-amber-300'
-                        : 'bg-indigo-50/80 dark:bg-indigo-950/60 border-indigo-200/60 dark:border-indigo-800/60 text-indigo-700 dark:text-indigo-300 hover:border-amber-300'
+                        : cleared
+                          ? 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-300/80 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300 hover:border-amber-300'
+                          : 'bg-indigo-50/80 dark:bg-indigo-950/60 border-indigo-200/60 dark:border-indigo-800/60 text-indigo-700 dark:text-indigo-300 hover:border-amber-300'
                     }`}
                   >
                     {locked && <Lock className="h-2.5 w-2.5" />}
+                    {cleared && <Trophy className="h-2.5 w-2.5 text-amber-500" />}
                     <span className="max-w-[120px] truncate">
                       {getChapterShortLabel(g.chapterIndex, chapterNames)}
                     </span>

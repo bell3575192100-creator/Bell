@@ -1,13 +1,16 @@
 {
   "name": "typeqwerty-word-trainer",
   "private": true,
-  "version": "1.3.0",
-  "description": "打字记单词正式版 1.3.0 - 融合 Qwerty Learner 打字默写手感与 TypeWords 自定义词书导入的纯前端离线打字背词应用",
+  "version": "1.5.0",
+  "description": "打字记单词正式版 1.5.0 - 融合 Qwerty Learner 打字默写手感与 TypeWords 自定义词书导入的纯前端离线打字背词应用",
   "type": "module",
   "scripts": {
     "dev": "vite --configLoader native",
     "build": "tsc -b && vite build --configLoader native",
     "preview": "vite preview --configLoader native",
+    "serve:local": "node scripts/local_server.mjs",
+    "service:install": "bash scripts/install_mac_service.sh",
+    "service:uninstall": "bash scripts/install_mac_service.sh --uninstall",
     "test": "vitest run --configLoader native",
     "test:watch": "vitest --configLoader native",
     "build:dict": "python3 scripts/build_dict_shards.py",

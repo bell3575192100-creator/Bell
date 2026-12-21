@@ -2,10 +2,12 @@ import Dexie, { type Table } from 'dexie';
 import {
   compactChaptersWithLocks,
   countChaptersFromWords,
+  normalizeChallengeRecords,
   normalizeChapterNames,
   splitByFixedSizeWithLocks,
 } from '@/services/chapterManager';
 import type {
+  ChapterChallengeRecord,
   DailyLog,
   MistakeRecord,
   WordBook,
@@ -376,7 +378,13 @@ export async function reindexBookChapters(bookId: string, newChapterSize?: numbe
 
   const rawWords = await db.words.where('bookId').equals(bookId).toArray();
   const lockedChapters = book.lockedChapters ?? [];
-  const res = splitByFixedSizeWithLocks(rawWords, chapterSize, lockedChapters, book.chapterNames ?? {});
+  const res = splitByFixedSizeWithLocks(
+    rawWords,
+    chapterSize,
+    lockedChapters,
+    book.chapterNames ?? {},
+    book.challengeClearedChapters ?? {},
+  );
   const updated = res.words.map((w, idx) => ({
     ...w,
     orderIndex: w.orderIndex ?? idx,
@@ -390,10 +398,38 @@ export async function reindexBookChapters(bookId: string, newChapterSize?: numbe
       customChapters: res.lockedChapters.length > 0,
       lockedChapters: res.lockedChapters,
       chapterNames: res.chapterNames,
+      challengeClearedChapters: res.challengeClearedChapters,
       wordCount: updated.length,
       updatedAt: Date.now(),
     });
   });
+}
+
+export async function markChapterChallengeCleared(
+  bookId: string,
+  chapterIndex: number,
+  stats: { stage1Accuracy: number; stage2Accuracy: number },
+): Promise<ChapterChallengeRecord> {
+  const now = Date.now();
+  const book = await db.books.get(bookId);
+  const prev = book?.challengeClearedChapters?.[chapterIndex];
+  const record: ChapterChallengeRecord = {
+    clearedAt: now,
+    stage1Accuracy: Math.max(0, Math.min(100, Math.round(stats.stage1Accuracy))),
+    stage2Accuracy: Math.max(0, Math.min(100, Math.round(stats.stage2Accuracy))),
+    attempts: (prev?.attempts ?? 0) + 1,
+  };
+  if (book) {
+    const nextRecords = normalizeChallengeRecords({
+      ...(book.challengeClearedChapters ?? {}),
+      [chapterIndex]: record,
+    });
+    await db.books.update(bookId, {
+      challengeClearedChapters: nextRecords,
+      updatedAt: now,
+    });
+  }
+  return record;
 }
 
 export async function updateChapterName(
@@ -427,20 +463,36 @@ export async function saveManualChapters(
     persistOrder?: boolean;
     lockedChapters?: number[];
     chapterNames?: Record<number, string>;
+    challengeClearedChapters?: Record<number, ChapterChallengeRecord>;
   } = {},
-): Promise<{ chapterCount: number; lockedChapters: number[]; chapterNames: Record<number, string> }> {
+): Promise<{
+  chapterCount: number;
+  lockedChapters: number[];
+  chapterNames: Record<number, string>;
+  challengeClearedChapters: Record<number, ChapterChallengeRecord>;
+}> {
   const prepared = options.persistOrder
     ? words.map((w, idx) => ({ ...w, orderIndex: idx }))
     : words;
-  const existingBook = options.chapterNames === undefined ? await db.books.get(bookId) : undefined;
+  const needExistingBook =
+    options.chapterNames === undefined || options.challengeClearedChapters === undefined;
+  const existingBook = needExistingBook ? await db.books.get(bookId) : undefined;
   const sourceNames = options.chapterNames ?? existingBook?.chapterNames ?? {};
-  const compacted = compactChaptersWithLocks(prepared, options.lockedChapters ?? [], sourceNames);
+  const sourceCleared =
+    options.challengeClearedChapters ?? existingBook?.challengeClearedChapters ?? {};
+  const compacted = compactChaptersWithLocks(
+    prepared,
+    options.lockedChapters ?? [],
+    sourceNames,
+    sourceCleared,
+  );
   const chapterCount = countChaptersFromWords(compacted.words);
   const patch: Partial<WordBook> = {
     chapterCount,
     customChapters: options.customChapters ?? true,
     lockedChapters: compacted.lockedChapters,
     chapterNames: compacted.chapterNames,
+    challengeClearedChapters: compacted.challengeClearedChapters,
     wordCount: compacted.words.length,
     updatedAt: Date.now(),
   };
@@ -459,6 +511,7 @@ export async function saveManualChapters(
     chapterCount,
     lockedChapters: compacted.lockedChapters,
     chapterNames: compacted.chapterNames,
+    challengeClearedChapters: compacted.challengeClearedChapters,
   };
 }
 
@@ -469,12 +522,16 @@ export async function deleteSingleWord(wordId: string): Promise<void> {
   const book = await db.books.get(entry.bookId);
   const hasLocks = Boolean(book?.lockedChapters && book.lockedChapters.length > 0);
   const hasNames = Boolean(book?.chapterNames && Object.keys(book.chapterNames).length > 0);
-  if (book?.customChapters || hasLocks || hasNames) {
+  const hasCleared = Boolean(
+    book?.challengeClearedChapters && Object.keys(book.challengeClearedChapters).length > 0,
+  );
+  if (book?.customChapters || hasLocks || hasNames || hasCleared) {
     const remaining = await db.words.where('bookId').equals(entry.bookId).toArray();
     await saveManualChapters(entry.bookId, remaining, {
       customChapters: Boolean(book?.customChapters || hasLocks),
       lockedChapters: book?.lockedChapters ?? [],
       chapterNames: book?.chapterNames ?? {},
+      challengeClearedChapters: book?.challengeClearedChapters ?? {},
     });
   } else {
     await reindexBookChapters(entry.bookId);

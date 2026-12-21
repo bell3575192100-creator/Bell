@@ -1,6 +1,8 @@
 import React from 'react';
 import { Award, Layers, Volume2 } from 'lucide-react';
 import type { AccentType, DictationHintLevel, WordEntry } from '@/types';
+import type { ConfusableWordItem } from '@/services/confusableService';
+import { ConfusableWordsSection } from '@/components/ConfusableWordsSection';
 import { speechManager } from '@/services/speechManager';
 
 interface Props {
@@ -14,6 +16,7 @@ interface Props {
   dictationEnabled: boolean;
   dictationHintLevel: DictationHintLevel;
   peeking: boolean;
+  confusableWords?: ConfusableWordItem[];
 }
 
 function escapeRegExp(str: string): string {
@@ -62,8 +65,11 @@ export const WordDetailsCard: React.FC<Props> = ({
   dictationEnabled,
   dictationHintLevel,
   peeking,
+  confusableWords = [],
 }) => {
   const isAudioOnly = dictationEnabled && dictationHintLevel === 'audio-only' && !peeking;
+  // Strict anti-spoiler: hide confusable words while dictating before completion/peek
+  const canShowConfusables = !dictationEnabled || peeking;
 
   const playAccent = (targetAccent: AccentType) => {
     if (!pronunciationEnabled) return;
@@ -188,6 +194,17 @@ export const WordDetailsCard: React.FC<Props> = ({
               )}
             </div>
           ))}
+        </div>
+      )}
+      {/* Confusable Words Discrimination (hidden during unfinished dictation to prevent spoilers) */}
+      {canShowConfusables && confusableWords.length > 0 && (
+        <div className="mt-4 w-full max-w-xl">
+          <ConfusableWordsSection
+            items={confusableWords}
+            accent={accent}
+            speechRate={speechRate}
+            compact
+          />
         </div>
       )}
     </div>

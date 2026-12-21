@@ -271,5 +271,18 @@ describe('chapterManager', () => {
     const afterLockedSplit = splitByFixedSizeWithLocks(words, 1, [0], names);
     expect(afterLockedSplit.lockedChapters).toEqual([0]);
     expect(afterLockedSplit.chapterNames).toEqual({ 0: '基础词' });
+
+    // Challenge cleared records also follow locked chapters and shift cleanly on split/merge
+    const cleared = {
+      0: { clearedAt: 1000, stage1Accuracy: 95, stage2Accuracy: 100, attempts: 1 },
+      2: { clearedAt: 2000, stage1Accuracy: 90, stage2Accuracy: 95, attempts: 2 },
+    };
+    const splitWithCleared = splitChapterBeforeWordWithLocks(words, 'b', [], names, cleared);
+    expect(splitWithCleared.challengeClearedChapters[0]?.clearedAt).toBe(1000);
+    expect(splitWithCleared.challengeClearedChapters[3]?.clearedAt).toBe(2000);
+
+    const lockedWithCleared = splitByFixedSizeWithLocks(words, 1, [0], names, cleared);
+    expect(lockedWithCleared.challengeClearedChapters[0]?.clearedAt).toBe(1000);
+    expect(lockedWithCleared.challengeClearedChapters[1]).toBeUndefined();
   });
 });

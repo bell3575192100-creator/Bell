@@ -7,6 +7,7 @@ import {
   RotateCcw,
   Sparkles,
   Trash2,
+  Trophy,
   Volume2,
 } from 'lucide-react';
 import type { AccentType, WordEntry } from '@/types';
@@ -15,11 +16,15 @@ import { speechManager } from '@/services/speechManager';
 export interface SessionResultSummary {
   title: string;
   isDictation: boolean;
-  sessionMode?: 'typing' | 'dictation' | 'en-to-zh';
+  isPureTyping?: boolean;
+  totalRepetitions?: number;
+  sessionMode?: 'typing' | 'copy-typing' | 'dictation' | 'en-to-zh' | 'cloze' | 'challenge';
   totalWords: number;
   correctWords?: number;
   wpm: number;
   accuracy: number;
+  stage1Accuracy?: number;
+  stage2Accuracy?: number;
   durationMs: number;
   mistakeWords: WordEntry[];
   peekedWordIds?: string[];
@@ -56,13 +61,22 @@ export const SessionSummaryModal: React.FC<Props> = ({
   onNextChapter,
   onClose,
 }) => {
-  const isPerfect = summary.mistakeWords.length === 0;
+  const isPureTyping = Boolean(summary.isPureTyping);
+  const isPerfect = !isPureTyping && summary.mistakeWords.length === 0;
   const isQuizMode = summary.sessionMode === 'en-to-zh';
-  const headingTitle = isQuizMode
-    ? '看英选汉完成！'
-    : summary.isDictation
-      ? '默写完成！'
-      : '本轮练习完成！';
+  const isClozeMode = summary.sessionMode === 'cloze';
+  const isChallengeMode = summary.sessionMode === 'challenge';
+  const headingTitle = isChallengeMode
+    ? '🏆 闯关成功！'
+    : isClozeMode
+      ? '例句挖空完成！'
+      : isQuizMode
+        ? '看英选汉完成！'
+        : summary.isDictation
+          ? '默写完成！'
+          : isPureTyping
+            ? '跟打巩固完成！'
+            : '本轮练习完成！';
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/55 backdrop-blur-sm p-4">
@@ -72,12 +86,20 @@ export const SessionSummaryModal: React.FC<Props> = ({
           <div className="flex items-center gap-3">
             <div
               className={`flex h-12 w-12 items-center justify-center rounded-2xl ${
-                isPerfect
-                  ? 'bg-emerald-100 text-emerald-600 dark:bg-emerald-950/80 dark:text-emerald-400'
-                  : 'bg-indigo-100 text-indigo-600 dark:bg-indigo-950/80 dark:text-indigo-400'
+                isChallengeMode
+                  ? 'bg-gradient-to-br from-amber-400 to-orange-500 text-white shadow-md shadow-amber-500/25'
+                  : isPerfect
+                    ? 'bg-emerald-100 text-emerald-600 dark:bg-emerald-950/80 dark:text-emerald-400'
+                    : 'bg-indigo-100 text-indigo-600 dark:bg-indigo-950/80 dark:text-indigo-400'
               }`}
             >
-              {isPerfect ? <Award className="h-6 w-6" /> : <CheckCircle2 className="h-6 w-6" />}
+              {isChallengeMode ? (
+                <Trophy className="h-6 w-6" />
+              ) : isPerfect ? (
+                <Award className="h-6 w-6" />
+              ) : (
+                <CheckCircle2 className="h-6 w-6" />
+              )}
             </div>
             <div>
               <h2 className="text-lg font-bold text-slate-900 dark:text-white">
@@ -96,44 +118,106 @@ export const SessionSummaryModal: React.FC<Props> = ({
         </div>
 
         {/* Metrics Grid */}
-        <div className="mt-5 grid grid-cols-4 gap-2.5">
-          <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/70 p-3 text-center">
-            <div className="text-xl font-bold font-mono text-indigo-600 dark:text-indigo-400">
-              {isQuizMode
-                ? `${summary.correctWords ?? Math.max(0, summary.totalWords - summary.mistakeWords.length)}`
-                : summary.wpm}
+        {isChallengeMode ? (
+          <div className="mt-5 grid grid-cols-4 gap-2.5">
+            <div className="rounded-2xl bg-amber-50/80 dark:bg-amber-950/40 p-3 text-center">
+              <div className="text-xl font-bold font-mono text-amber-600 dark:text-amber-400">
+                {summary.stage1Accuracy ?? 100}%
+              </div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">第 1 关再认</div>
             </div>
-            <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-              {isQuizMode ? '答对词数' : 'WPM'}
+            <div className="rounded-2xl bg-emerald-50/80 dark:bg-emerald-950/40 p-3 text-center">
+              <div className="text-xl font-bold font-mono text-emerald-600 dark:text-emerald-400">
+                {summary.stage2Accuracy ?? summary.accuracy}%
+              </div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">第 2 关默写</div>
+            </div>
+            <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/70 p-3 text-center">
+              <div className="text-xl font-bold font-mono text-indigo-600 dark:text-indigo-400">
+                {summary.wpm}
+              </div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">默写 WPM</div>
+            </div>
+            <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/70 p-3 text-center">
+              <div className="text-base font-bold font-mono text-slate-800 dark:text-slate-100 leading-7">
+                {formatDuration(summary.durationMs)}
+              </div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">总耗时</div>
             </div>
           </div>
-          <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/70 p-3 text-center">
-            <div
-              className={`text-xl font-bold font-mono ${
-                summary.accuracy >= 95
-                  ? 'text-emerald-600 dark:text-emerald-400'
-                  : summary.accuracy >= 85
-                    ? 'text-amber-600 dark:text-amber-400'
-                    : 'text-rose-600 dark:text-rose-400'
-              }`}
-            >
-              {summary.accuracy}%
+        ) : isPureTyping ? (
+          <div
+            className={`mt-5 grid gap-2.5 ${
+              summary.totalRepetitions !== undefined ? 'grid-cols-4' : 'grid-cols-3'
+            }`}
+          >
+            <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/70 p-3 text-center">
+              <div className="text-xl font-bold font-mono text-indigo-600 dark:text-indigo-400">
+                {summary.wpm}
+              </div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">WPM</div>
             </div>
-            <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">正确率</div>
-          </div>
-          <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/70 p-3 text-center">
-            <div className="text-xl font-bold font-mono text-slate-800 dark:text-slate-100">
-              {summary.totalWords}
+            <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/70 p-3 text-center">
+              <div className="text-xl font-bold font-mono text-slate-800 dark:text-slate-100">
+                {summary.totalWords}
+              </div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">完成词数</div>
             </div>
-            <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">完成词数</div>
-          </div>
-          <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/70 p-3 text-center">
-            <div className="text-base font-bold font-mono text-slate-800 dark:text-slate-100 leading-7">
-              {formatDuration(summary.durationMs)}
+            {summary.totalRepetitions !== undefined && (
+              <div className="rounded-2xl bg-emerald-50/70 dark:bg-emerald-950/40 p-3 text-center">
+                <div className="text-xl font-bold font-mono text-emerald-600 dark:text-emerald-400">
+                  {summary.totalRepetitions}
+                </div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">累计跟打</div>
+              </div>
+            )}
+            <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/70 p-3 text-center">
+              <div className="text-base font-bold font-mono text-slate-800 dark:text-slate-100 leading-7">
+                {formatDuration(summary.durationMs)}
+              </div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">总耗时</div>
             </div>
-            <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">总耗时</div>
           </div>
-        </div>
+        ) : (
+          <div className="mt-5 grid grid-cols-4 gap-2.5">
+            <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/70 p-3 text-center">
+              <div className="text-xl font-bold font-mono text-indigo-600 dark:text-indigo-400">
+                {isQuizMode
+                  ? `${summary.correctWords ?? Math.max(0, summary.totalWords - summary.mistakeWords.length)}`
+                  : summary.wpm}
+              </div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                {isQuizMode ? '答对词数' : 'WPM'}
+              </div>
+            </div>
+            <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/70 p-3 text-center">
+              <div
+                className={`text-xl font-bold font-mono ${
+                  summary.accuracy >= 95
+                    ? 'text-emerald-600 dark:text-emerald-400'
+                    : summary.accuracy >= 85
+                      ? 'text-amber-600 dark:text-amber-400'
+                      : 'text-rose-600 dark:text-rose-400'
+                }`}
+              >
+                {summary.accuracy}%
+              </div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">正确率</div>
+            </div>
+            <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/70 p-3 text-center">
+              <div className="text-xl font-bold font-mono text-slate-800 dark:text-slate-100">
+                {summary.totalWords}
+              </div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">完成词数</div>
+            </div>
+            <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/70 p-3 text-center">
+              <div className="text-base font-bold font-mono text-slate-800 dark:text-slate-100 leading-7">
+                {formatDuration(summary.durationMs)}
+              </div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">总耗时</div>
+            </div>
+          </div>
+        )}
 
         {/* Graduated Mistakes Banner */}
         {summary.graduatedCount > 0 && (
@@ -146,7 +230,11 @@ export const SessionSummaryModal: React.FC<Props> = ({
         )}
 
         {/* Mistake Words List */}
-        {summary.mistakeWords.length > 0 ? (
+        {isPureTyping ? (
+          <div className="mt-4 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700/60 px-4 py-3 text-center text-xs text-slate-600 dark:text-slate-300">
+            跟打巩固为纯粹打字练习，不记录错题、错误率与失误次数。熟悉拼写后可以直接进入默写检验！
+          </div>
+        ) : summary.mistakeWords.length > 0 ? (
           <div className="mt-4">
             <div className="flex items-center justify-between mb-2">
               <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
@@ -200,9 +288,13 @@ export const SessionSummaryModal: React.FC<Props> = ({
           </div>
         ) : (
           <div className="mt-4 rounded-2xl bg-emerald-50/60 dark:bg-emerald-950/30 border border-emerald-200/50 dark:border-emerald-900/50 px-4 py-3 text-center text-xs text-emerald-700 dark:text-emerald-300">
-            {isQuizMode
-              ? '全对零失误！词义识别非常扎实，可以试试进入默写模式巩固拼写。'
-              : '全对零失误！你的拼写肌肉记忆非常扎实。'}
+            {isChallengeMode
+              ? '两关全通零失误！本章已点亮「闯关成功」徽章，记忆非常扎实！'
+              : isClozeMode
+                ? '例句语境全对零失误！你已经能在真实语境中自如运用这些词条。'
+                : isQuizMode
+                  ? '全对零失误！词义识别非常扎实，可以试试进入默写模式巩固拼写。'
+                  : '全对零失误！你的拼写肌肉记忆非常扎实。'}
           </div>
         )}
 
@@ -217,7 +309,7 @@ export const SessionSummaryModal: React.FC<Props> = ({
             重练本轮
           </button>
 
-          {summary.mistakeWords.length > 0 && (
+          {!isPureTyping && summary.mistakeWords.length > 0 && (
             <button
               type="button"
               onClick={onPracticeMistakes}

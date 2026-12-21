@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   BarChart3,
+  Brain,
   CheckCircle2,
   Database,
   Download,
@@ -24,6 +25,14 @@ import type { BackupPayload, DictManifest } from '@/types';
 export const StatsSettingsPage: React.FC = () => {
   const getSettingsSnapshot = useAppStore((s) => s.getSettingsSnapshot);
   const applySettings = useAppStore((s) => s.applySettings);
+  const schedulerAlgorithm = useAppStore((s) => s.schedulerAlgorithm);
+  const setSchedulerAlgorithm = useAppStore((s) => s.setSchedulerAlgorithm);
+  const fsrsTargetRetention = useAppStore((s) => s.fsrsTargetRetention);
+  const setFsrsTargetRetention = useAppStore((s) => s.setFsrsTargetRetention);
+  const dailyReviewLimit = useAppStore((s) => s.dailyReviewLimit);
+  const setDailyReviewLimit = useAppStore((s) => s.setDailyReviewLimit);
+  const enableReviewFuzz = useAppStore((s) => s.enableReviewFuzz);
+  const setEnableReviewFuzz = useAppStore((s) => s.setEnableReviewFuzz);
 
   const dailyLogs = useLiveQuery(() => db.dailyLogs.toArray(), [], []);
   const bookCount = useLiveQuery(() => db.books.count(), [], 0);
@@ -279,6 +288,129 @@ export const StatsSettingsPage: React.FC = () => {
         </div>
       </div>
 
+      {/* FSRS Adaptive Scheduling & Anti-Avalanche Settings */}
+      <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Brain className="h-4 w-4 text-violet-500" />
+            <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+              智能复习调度与防“复习雪崩”设置
+            </h2>
+          </div>
+          <span className="text-[11px] text-slate-400">
+            实时生效，并随 JSON 备份同步保存
+          </span>
+        </div>
+
+        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4 text-xs">
+          {/* Algorithm Switch */}
+          <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 p-3.5 space-y-2">
+            <div className="font-semibold text-slate-700 dark:text-slate-200">调度算法</div>
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                onClick={() => setSchedulerAlgorithm('fsrs')}
+                className={`rounded-lg py-1.5 font-medium transition-colors ${
+                  schedulerAlgorithm === 'fsrs'
+                    ? 'bg-indigo-600 text-white shadow-sm'
+                    : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700'
+                }`}
+              >
+                FSRS-4.5
+              </button>
+              <button
+                type="button"
+                onClick={() => setSchedulerAlgorithm('ebbinghaus')}
+                className={`rounded-lg py-1.5 font-medium transition-colors ${
+                  schedulerAlgorithm === 'ebbinghaus'
+                    ? 'bg-indigo-600 text-white shadow-sm'
+                    : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700'
+                }`}
+              >
+                经典艾宾浩斯
+              </button>
+            </div>
+            <p className="text-[11px] text-slate-400 leading-snug">
+              FSRS 根据反应速度与正误自适应调节记忆稳定性
+            </p>
+          </div>
+
+          {/* Target Retention */}
+          <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 p-3.5 space-y-2">
+            <div className="font-semibold text-slate-700 dark:text-slate-200">目标记忆保持率</div>
+            <div className="grid grid-cols-3 gap-1.5">
+              {[0.85, 0.9, 0.95].map((r) => (
+                <button
+                  key={r}
+                  type="button"
+                  disabled={schedulerAlgorithm !== 'fsrs'}
+                  onClick={() => setFsrsTargetRetention(r)}
+                  className={`rounded-lg py-1.5 font-mono font-medium transition-colors disabled:opacity-40 ${
+                    Math.abs(fsrsTargetRetention - r) < 0.005
+                      ? 'bg-violet-600 text-white shadow-sm'
+                      : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700'
+                  }`}
+                >
+                  {Math.round(r * 100)}%
+                </button>
+              ))}
+            </div>
+            <p className="text-[11px] text-slate-400 leading-snug">
+              越高越牢（复习更频繁），默认 90% 兼顾效率与记忆
+            </p>
+          </div>
+
+          {/* Daily Review Limit */}
+          <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 p-3.5 space-y-2">
+            <div className="font-semibold text-slate-700 dark:text-slate-200">每日推荐复习上限</div>
+            <div className="grid grid-cols-4 gap-1">
+              {[30, 60, 100, 0].map((lim) => (
+                <button
+                  key={lim}
+                  type="button"
+                  onClick={() => setDailyReviewLimit(lim)}
+                  className={`rounded-lg py-1.5 font-medium transition-colors ${
+                    dailyReviewLimit === lim
+                      ? 'bg-indigo-600 text-white shadow-sm'
+                      : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700'
+                  }`}
+                >
+                  {lim === 0 ? '不限' : lim}
+                </button>
+              ))}
+            </div>
+            <p className="text-[11px] text-slate-400 leading-snug">
+              超量时优先抽取最接近遗忘边缘的词条
+            </p>
+          </div>
+
+          {/* Load-Balanced Fuzz */}
+          <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 p-3.5 space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="font-semibold text-slate-700 dark:text-slate-200">防雪崩均衡打散</span>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={enableReviewFuzz}
+                onClick={() => setEnableReviewFuzz(!enableReviewFuzz)}
+                className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors ${
+                  enableReviewFuzz ? 'bg-emerald-500' : 'bg-slate-300 dark:bg-slate-700'
+                }`}
+              >
+                <span
+                  className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${
+                    enableReviewFuzz ? 'translate-x-4.5' : 'translate-x-1'
+                  }`}
+                />
+              </button>
+            </div>
+            <p className="text-[11px] text-slate-400 leading-relaxed">
+              开启后，3 天以上的长期排期会自动避开未来高峰日，将复习量平滑分散到相邻日期。
+            </p>
+          </div>
+        </div>
+      </div>
+
       {/* Backup & Restore + Offline Dictionary Info */}
       <div className="grid gap-5 lg:grid-cols-2">
         {/* Full JSON Backup & Restore */}
@@ -388,7 +520,7 @@ export const StatsSettingsPage: React.FC = () => {
           <div className="flex items-center gap-2">
             <Database className="h-4 w-4 text-emerald-500" />
             <h2 className="text-sm font-bold text-slate-900 dark:text-white">
-              内置离线词典索引引擎 (v1.3.0)
+              内置离线词典索引引擎 (v1.5.0)
             </h2>
           </div>
 
